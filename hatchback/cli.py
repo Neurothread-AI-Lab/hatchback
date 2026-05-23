@@ -71,6 +71,8 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
     init_parser.add_argument("--use-uv", action="store_true", help="Use uv for faster installation")
     init_parser.add_argument("--docker", action="store_true", help="Include Docker")
     init_parser.add_argument("--no-docker", action="store_true", help="Skip Docker")
+    init_parser.add_argument("--stripe", action="store_true", help="Include Stripe payment integration")
+    init_parser.add_argument("--no-stripe", action="store_true", help="Skip Stripe payment integration")
 
     run_parser = subparsers.add_parser(
         "run", 

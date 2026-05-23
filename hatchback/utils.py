@@ -1,91 +1,47 @@
 import os
-import time
-import random
 from rich.console import Console
 from rich.text import Text
 from rich.panel import Panel
-from rich.live import Live
+from rich import box
 
 console = Console()
 
+
+# ANSI-Shadow block lettering for "HATCHBACK", stacked on two rows so it
+# fits comfortably in an 80-column terminal (matches the look of the Claude
+# Code / Copilot CLI splash screens).
+_LOGO = r"""
+██╗  ██╗  █████╗  ████████╗  ██████╗ ██╗  ██╗
+██║  ██║ ██╔══██╗ ╚══██╔══╝ ██╔════╝ ██║  ██║
+███████║ ███████║    ██║    ██║      ███████║
+██╔══██║ ██╔══██║    ██║    ██║      ██╔══██║
+██║  ██║ ██║  ██║    ██║    ╚██████╗ ██║  ██║
+╚═╝  ╚═╝ ╚═╝  ╚═╝    ╚═╝     ╚═════╝ ╚═╝  ╚═╝
+██████╗   █████╗   ██████╗ ██╗  ██╗
+██╔══██╗ ██╔══██╗ ██╔════╝ ██║ ██╔╝
+██████╔╝ ███████║ ██║      █████╔╝
+██╔══██╗ ██╔══██║ ██║      ██╔═██╗
+██████╔╝ ██║  ██║ ╚██████╗ ██║  ██╗
+╚═════╝  ╚═╝  ╚═╝  ╚═════╝ ╚═╝  ╚═╝
+"""
+
+
 def play_intro():
-    width = 50
-    
-    # A classic hatchback shape
-    car = [
-        r"""                                                                                                          
-                                                                                                          
-                                                                                                          
-                                                                                                          
-                              $&&&&$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$&&&&&&&&                                
-                            &X&++++++++++++++++++++++++++++++++++++++++++&$&                              
-                           $$&++++++++++++++++++++++++++++++++++++++++++++&&$                             
-                          &&&++++++++++++++++++++++++++++++++++++++++++++++&X&                           
-                         &&&++++++++++++++++++++++++++++++++++++++++++++++++&$&                          
-                        &&&++++++++++++++++++++          ++++++++++++++++++++&X&                         
-                &&&&&; &&&+++++++++x;X$&&&&&&&&+++x+;xx;;+++$+++++++++++++++&&&&X& x&&&&$                 
-               ;;;;;;;&&&&&&&&&&&&&&X+xx++++              ++++x+;;;X&&&&&&&&&&&&&&x;;;;;;;                
-               ;;;;;;$&+++++++++++++++++++++++;;+xx.X&++++++++++++++++++;++;:;&&&&&;;;;;;;                
-                   ;x$&+++++++++++++++++++++++++++++++++++++++++++++++++++++&&&&&&&$;;                    
-                  &&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&                   
-                 &&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&                  
-                &&++++XXx;+X+:::+XXx::::;:::::;;;:::::::::;::;::;;:::;xx+::::++;+xx+;;;;&                 
-               x+;;x&&&&&&X;: .$&&&&&+                             .$&&&&&;  ;x&$$$$$X.;;x                
-             &&x;;;&$X&&&&&+. ;&&&&&&&                             ;&&&&&&$  +&&&Xx;+X+;;;&               
-            &&&+;;+&&$&&&&&X. :&&&&&&x          HATCHBACK CLI      .&&&&&&X  +$$$&$X&&+.;;&&&             
-            &&;x;;.$&&&&&&&;    :X&+                                 .$&X    :$&&&&$&&::;;xXX             
-            XX;;;;;;;X&&X+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;x$$X;;;;;;+;;             
-            ;;$&&x+++++x+++++++++++++++;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;++;;;;XX;.:             
-            ;:.;::. .  ...:+++++++++++;$&&&&&&$$$$$$$$$XXXXXXXXXXX+++++++++++++;;;;;;;;;;;:::             
-           ::. .           .:::::::::.:&&X$&&&&$X$$&&&&$$&&&$$&$&&&........                 :.            
-           ::.                ..      :&&X&&&&&&&&$$X$&&&&&&;&&;&&&.                       ..             
-           :: ;;;;;;;;;;;;;;;;;;;;;;;;;X&&&&&&&&&&&&&&&&&&&&&&&&&&$;;;;;;;;;;;;;;;;;;;;;;;;               
-           ..  ;;;;       ;;           .                         .           ;;       :;;;;               
-                ;;;;      ;;;  ....:.. ;            :            ;          :;;       ;;;;                
-                .;:;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;                                                                                                          
-"""
-    ]
-    title = r"""  
- &&&&&  &&&& &&&&&&&&&&  &&&&&&&&&&X &&&&&&&&& &&&&   &&&& &&&&&&&&&&X &&&&&&&&&&  &&&&&&&&&& &&&&$  &&& 
- &&&&&  &&&& &&&&&&&&&&  &&&&&&&&&&X &&&&&&&&& &&&&   &&&& &&&&&&&&&&& &&&&&$&&&&& &&&&&&&&&& &&&&& &&&& 
- &&&&&&&&&&& &&&&   &&&$ && &&&& &&x &&&&&     &&&&&&&&&&& &&&     &&. &&&&   &&&& &&&&&      &&&&&&  
- XXXXX  XXXx XXXXXXXXXX;    XXXX     XXXXX     XXXX   XXXX XXXXXXXX    XXXXXXXXXXX XXXXX      XXXXXXXX 
- +++++  ++++ ++++   ++++    ++++     +++++++++ ++++   ++++ +++     +++ +++++  ++++ ++++++++++ ++++  ++++ 
- +++++  ++++ ++++   ++++    ++++     ;++++++x+ +++x   ++++ ++++++++++  +++++  ++++  +++++++++ ++++  ++++ 
-                                                                                                     
-"""
+    """Render the Hatchback CLI logo (static, no animation)."""
+    body = Text()
+    body.append("  Welcome to\n", style="dim")
+    body.append(_LOGO, style="bold cyan")
+    body.append("  The All-in-One Full-Stack Backend Solution\n", style="bold cyan")
 
-    with Live(console=console, refresh_per_second=20) as live:
-        # Phase 1: Car drives in fast from right
-        for i in range(width, 0, -4):
-            frame = Text()
-            padding = " " * i
-            
-            for line in car:
-                frame.append(padding + line + "\n", style="bold cyan")
-            
-            live.update(Panel(frame, title="Hatchback", border_style="blue", height=16))
-            time.sleep(0.05)
-            
-        # Phase 2: "Drift" stop (shake effect)
-        for _ in range(10):
-            frame = Text()
-            shake = " " * random.randint(0, 2)
-            for i, line in enumerate(car):
-                # Only add smoke to the bottom lines (wheels)
-                smoke = "  💨" if i >= len(car) - 3 else ""
-                frame.append(shake + line + smoke + "\n", style="bold cyan")
-            live.update(Panel(frame, title="Hatchback", border_style="blue", height=16))
-            time.sleep(0.05)
-
-        # Phase 3: Reveal Title
-        final_frame = Text()
-        for line in car:
-            final_frame.append(line + "\n", style="bold cyan")
-        final_frame.append(title, style="bold magenta")
-        
-        live.update(Panel(final_frame, title="Hatchback", border_style="blue", expand=False))
-        time.sleep(0.5)
+    console.print(
+        Panel(
+            body,
+            border_style="magenta",
+            box=box.HEAVY,
+            padding=(0, 2),
+            expand=False,
+        )
+    )
 
 
 def get_venv_executable(name):

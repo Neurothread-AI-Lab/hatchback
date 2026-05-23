@@ -57,18 +57,21 @@
 
       <span class="hero-badge">
         <span class="badge-dot"></span>
-        v0.1.10 — Now with <code
-          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">hbk migrate downgrade</code>
+        New: <code
+          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">hbk init --stripe</code> &mdash; built-in Stripe payments, plans &amp; webhooks
       </span>
 
       <h1 class="hero-title">
-        <span class="title-line">The <span class="gradient-text">Drift-Ready</span></span>
-        <span class="title-line">Boilerplate for FastAPI</span>
+        <span class="title-line">The <span class="gradient-text">All-in-One</span></span>
+        <span class="title-line">Full-Stack Backend Solution</span>
       </h1>
 
       <p class="hero-subtitle">
-        Bootstrap production-ready FastAPI applications in seconds. Pre-loaded with security, clean architecture,
-        Docker, and AI-powered agent skills.
+        Auth, database, migrations, Docker, tests, and payments &mdash; wired up and production-ready out of the box.
+        
+        <strong style="color: var(--neon-cyan);">Pair it with an AI coding assistant and ship in minutes:
+          faster, cheaper, and more reliable than asking it to build the
+        same stack from scratch.</strong>
       </p>
 
       <div class="hero-actions">
@@ -121,7 +124,7 @@
         <div class="feature-card reveal">
           <span class="feature-icon">🚀</span>
           <h3>Production Ready</h3>
-          <p>SQLAlchemy 2.0, Pydantic v2, and Alembic migrations — pre-wired and ready to deploy.</p>
+          <p>FastAPI, SQLAlchemy 2.0, Pydantic v2, and Alembic migrations &mdash; pre-wired and ready to deploy.</p>
         </div>
         <div class="feature-card reveal">
           <span class="feature-icon">🛡️</span>
@@ -152,6 +155,11 @@
           <span class="feature-icon">🤖</span>
           <h3>AI-Powered</h3>
           <p>Built-in Agent Skills for GitHub Copilot and VS Code agent mode — your AI understands your project.</p>
+        </div>
+        <div class="feature-card reveal">
+          <span class="feature-icon">💳</span>
+          <h3>Stripe Integration</h3>
+          <p>Opt-in payment stack: checkout sessions, signed webhooks, and <code>plans</code>, <code>subscriptions</code> &amp; <code>payments</code> tables wired into your DB.</p>
         </div>
         <div class="feature-card reveal">
           <span class="feature-icon">🏎️</span>
@@ -194,11 +202,12 @@
           <div class="step-number">2</div>
           <div class="step-content">
             <h3>Initialize Your Project</h3>
-            <p>Scaffold a complete FastAPI project with database, auth, Docker, and tests.</p>
+            <p>Scaffold a complete FastAPI project with database, auth, Docker, and tests. Add <code>--stripe</code> to bundle a full payments stack.</p>
             <div class="code-block">
-              <span class="line"><span class="prompt-char">$</span> hbk init my_project</span>
+              <span class="line"><span class="prompt-char">$</span> hbk init my_project --stripe</span>
               <span class="line"><span class="comment"># Creates: routes, models, schemas, services, repos, tests,
-                  docker, alembic...</span></span>
+                  docker, alembic…</span></span>
+              <span class="line"><span class="comment"># + Stripe: payment service, webhook, plans/subscriptions/payments tables</span></span>
             </div>
           </div>
         </div>
@@ -259,8 +268,8 @@
           </thead>
           <tbody>
             <tr>
-              <td><code>hbk init &lt;name&gt;</code></td>
-              <td>Initialize a new project with full scaffolding</td>
+              <td><code>hbk init &lt;name&gt; --stripe</code></td>
+              <td>Initialize a new project with full scaffolding (add <code>--stripe</code> for payments)</td>
             </tr>
             <tr>
               <td><code>hbk run</code></td>

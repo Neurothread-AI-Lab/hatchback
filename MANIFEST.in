@@ -1,6 +1,7 @@
 recursive-include hatchback/template *
 recursive-include hatchback/template/.github *
 recursive-include hatchback/scaffold_templates *
+recursive-include hatchback/optional_templates *
 include hatchback/template/pyproject.toml
 global-exclude __pycache__
 global-exclude *.pyc
