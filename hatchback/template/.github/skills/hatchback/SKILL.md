@@ -52,7 +52,9 @@ Run these from the **project root** (where `requirements.txt` lives).
 | Command | Description |
 |---|---|
 | `hatchback make <resource>` | Scaffold model, schema, repo, service, route, and test for a new resource |
-| `hatchback remove <resource>` | Remove a scaffolded resource and clean up all imports |
+| `hatchback remove <resource>` | Remove a scaffolded resource OR uninstall an optional module (auto-detects) |
+| `hatchback add <module>` | Install an optional module (stripe, docker, ...) into the current project |
+| `hatchback add --list` | List available optional modules and whether each is installed |
 | `hatchback migrate create -m "message"` | Create a new Alembic migration |
 | `hatchback migrate apply` | Apply pending migrations |
 | `hatchback migrate downgrade` | Rollback the last migration (use `-r -2` for multiple steps, `-r base` for all) |
@@ -85,6 +87,41 @@ hatchback remove product        # asks for confirmation
 hatchback remove product --force # skips confirmation
 ```
 
+
+## Optional Modules (`hbk add`)
+
+Hatchback ships extra integrations as **optional modules** that can be added to an
+existing project at any time — not only at `init`.
+
+```bash
+hbk add --list           # see what's available
+hbk add stripe           # install the Stripe payments module
+hbk remove stripe        # uninstall (same command as for resources; auto-detected)
+```
+
+What an install does (driven by `module.json` inside the module template):
+- copies files into the project preserving structure
+- appends pip packages to `requirements.txt`
+- adds env vars to `.env` and `.env.example` (only the ones missing)
+- registers routes in `app/routes/__init__.py`
+- registers models / repositories / services in their `__init__.py`
+- records the install in `.hatchback/modules.json` (project-local registry)
+
+Conventions when working with a freshly-added module:
+1. Run `pip install -r requirements.txt` to pick up the new dependencies.
+2. If the module ships SQLAlchemy models, generate and apply a migration:
+   `hbk migrate create -m "add <module> tables" && hbk migrate apply`.
+3. Re-installing is a no-op — the installer is idempotent. Use `hbk remove <module>`
+   then `hbk add <module>` to re-do a clean install.
+4. Don't hand-edit `.hatchback/modules.json` — it tracks file ownership for clean
+   uninstall.
+5. `requirements.txt` and `.env` are read with their original encoding (utf-8, utf-8-sig,
+   utf-16) and rewritten in the same encoding, so existing PowerShell-generated files
+   are preserved.
+
+Current modules (see `hbk add --list` for the up-to-date list):
+- `stripe` — Stripe Checkout + webhooks + `plans`/`subscriptions`/`payments` tables
+- `docker` — `Dockerfile` + `docker-compose.yml` + `.dockerignore`
 This deletes all 6 files created by `make` and removes the corresponding imports
 from all `__init__.py` files.
 
@@ -93,7 +130,9 @@ from all `__init__.py` files.
 - **Engine**: PostgreSQL via `psycopg2-binary`
 - **ORM**: SQLAlchemy 2 with synchronous sessions
 - **Config**: `app/config/database.py` reads from `.env` (see `.env.example`)
-- **Migrations**: Alembic, configured in `alembic.ini` and `alembic/`
+- **Migrations**: Alembic, configured in `
+- Docker is an **optional module**: if these files aren't present, install them with
+  `hbk add docker`.alembic.ini` and `alembic/`
 
 After modifying a model, always run:
 ```bash
