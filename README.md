@@ -1,4 +1,3 @@
-
 ![Animated_Logo_GIF_Creation-ezgif com-video-to-gif-converter](https://github.com/user-attachments/assets/2a0bb698-bec4-4501-899e-fd4ab842d132)
 
 **The high-performance, drift-ready boilerplate for FastAPI.**
@@ -264,32 +263,31 @@ my_project/
 
 ## 🔧 CLI Reference
 
-| Command | Description |
-|---|---|
-| `hbk init <name>` | Initialize a new project (add `--stripe` for payments) |
-| `hbk add <module>` | Install an optional module into the current project (e.g. `stripe`, `docker`) |
-| `hbk add --list` | List available optional modules |
-| `hbk run` | Start dev server with hot-reload |
-| `hbk make <resource>` | Scaffold a new resource |
-| `hbk remove <resource\|module>` | Remove a scaffolded resource or uninstall a module (auto-detected) |
-| `hbk migrate create -m "msg"` | Create a new Alembic migration |
-| `hbk migrate apply` | Apply pending migrations |
-| `hbk migrate downgrade` | Rollback last migration (`-r -2` for multiple) |
-| `hbk seed` | Seed database with initial data |
-| `hbk inspect --url <db_url>` | Inspect existing DB and generate models |
-| `hbk upgrade` | Sync latest skills and infra files |
-| `hbk test` | Run the test suite |
+| Command                          | Description                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------- |
+| `hbk init <name>`              | Initialize a new project (add `--stripe` for payments)                         |
+| `hbk add <module>`             | Install an optional module into the current project (e.g.`stripe`, `docker`) |
+| `hbk add --list`               | List available optional modules                                                  |
+| `hbk run`                      | Start dev server with hot-reload                                                 |
+| `hbk make <resource>`          | Scaffold a new resource                                                          |
+| `hbk remove <resource\|module>` | Remove a scaffolded resource or uninstall a module (auto-detected)               |
+| `hbk migrate create -m "msg"`  | Create a new Alembic migration                                                   |
+| `hbk migrate apply`            | Apply pending migrations                                                         |
+| `hbk migrate downgrade`        | Rollback last migration (`-r -2` for multiple)                                 |
+| `hbk seed`                     | Seed database with initial data                                                  |
+| `hbk inspect --url <db_url>`   | Inspect existing DB and generate models                                          |
+| `hbk upgrade`                  | Sync latest skills and infra files                                               |
+| `hbk test`                     | Run the test suite                                                               |
 
 ## 🗺️ Roadmap
 
-Track upcoming features and the catalogue of optional modules (Stripe, Docker, OAuth, S3, Celery, Sentry and more) in [ROADMAP.md](./ROADMAP.md). Contributions welcome &mdash; every module is a good first PR.
+Track upcoming features and the catalogue of optional modules (Stripe✓, Docker✓, OAuth, S3, Celery, Sentry and more) in [ROADMAP.md](./ROADMAP.md). Contributions welcome &mdash; every module is a good first PR.
 
 ---
 
 *Built with 💖 and 🏎️ by Ignacio Bares(nachovoss) and the Hatchback Team.*
 
-
-##  Support
+## Support
 
 Hatchback is an open-source project. If you'd like to support the development, you can donate via Bitcoin:
 
@@ -298,4 +296,3 @@ Hatchback is an open-source project. If you'd like to support the development, y
 ![Bitcoin QR Code](https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=bc1q9fznxyf0skq8ux5ysrggw3veuqf92xtr25cccq)
 
 Thank you for your support!
-
