@@ -63,6 +63,62 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
     # Or manually: pytest
     ```
 
+## Stripe Integration (optional)
+
+If this project was generated with `hbk init --stripe` (or you ran `hbk add stripe` later),
+it includes a complete payment stack:
+
+- `app/services/payment.py` — Stripe SDK wrapper + DB persistence
+- `app/routes/payment.py` — checkout session, webhook, and read endpoints
+- `app/models/{plan,subscription,payment}.py` — DB tables for plans, subscriptions, payments
+
+**Required environment variables** (already present in `.env` / `.env.example`):
+
+```env
+STRIPE_API_KEY=sk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+```
+
+**Endpoints:**
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/payments/plans` | List active plans |
+| GET | `/payments/subscriptions/me` | Current tenant's subscriptions |
+| GET | `/payments/me` | Current tenant's payments |
+| POST | `/payments/checkout-session` | Create a Stripe Checkout Session (auth required) |
+| POST | `/payments/webhook` | Stripe webhook receiver (signature-verified) |
+
+> Populate the `plans` table with rows whose `stripe_price_id` matches a real Stripe Price.
+> The checkout endpoint sets `tenant_id` and `user_id` in the session metadata so the webhook
+> can link the resulting `Subscription` / `Payment` rows back to your data automatically.
+
+For local development, forward events with the Stripe CLI:
+
+```bash
+stripe listen --forward-to http://localhost:8000/payments/webhook
+```
+
+## Adding Optional Modules
+
+You can extend this project at any time by installing optional Hatchback modules:
+
+```bash
+hbk add --list       # see what's available
+hbk add stripe       # add the Stripe payment stack
+hbk add docker       # add Dockerfile + docker-compose.yml
+hbk remove stripe    # uninstall a module (auto-detected vs scaffolded resources)
+```
+
+The installer wires up `requirements.txt`, `.env`, routes and models for you, and tracks
+installs in `.hatchback/modules.json` so they can be cleanly removed later. After adding
+a module that ships SQLAlchemy models, generate a migration:
+
+```bash
+hbk migrate create -m "add <module> tables"
+hbk migrate apply
+```
+
 ## Project Structure
 
 ```

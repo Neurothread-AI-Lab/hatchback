@@ -34,6 +34,7 @@
       <li><a href="#quickstart">Quick Start</a></li>
       <li><a href="#cli">CLI</a></li>
       <li><a href="#architecture">Architecture</a></li>
+      <li><a href="#stripe">Stripe</a></li>
       <li><a href="#links">Docs & Links</a></li>
       <li><a href="#" id="donate-btn" style="color: var(--neon-cyan);">🧡 Donate</a></li>
       <li><a href="https://github.com/nachovoss/hatchback" target="_blank" rel="noopener" class="nav-cta">⭐ Star on
@@ -57,8 +58,8 @@
 
       <span class="hero-badge">
         <span class="badge-dot"></span>
-        v0.2.0 &mdash; New: <code
-          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">hbk init --stripe</code> &mdash; built-in Stripe payments, plans &amp; webhooks
+        v0.3.0 &mdash; New: <code
+          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">hbk add &lt;module&gt;</code> &mdash; plug Stripe, Docker &amp; more into existing projects
       </span>
 
       <h1 class="hero-title">
@@ -160,6 +161,11 @@
           <span class="feature-icon">💳</span>
           <h3>Stripe Integration</h3>
           <p>Opt-in payment stack: checkout sessions, signed webhooks, and <code>plans</code>, <code>subscriptions</code> &amp; <code>payments</code> tables wired into your DB.</p>
+        </div>
+        <div class="feature-card reveal">
+          <span class="feature-icon">🧩</span>
+          <h3>Modular Extensions</h3>
+          <p>Add new capabilities to an existing project with <code>hbk add &lt;module&gt;</code>. No re-init, no glue code &mdash; the installer wires up requirements, env vars, routes and models for you.</p>
         </div>
         <div class="feature-card reveal">
           <span class="feature-icon">🏎️</span>
@@ -272,6 +278,14 @@
               <td>Initialize a new project with full scaffolding (add <code>--stripe</code> for payments)</td>
             </tr>
             <tr>
+              <td><code>hbk add &lt;module&gt;</code></td>
+              <td>Install an optional module (<code>stripe</code>, <code>docker</code>, &hellip;) into an existing project</td>
+            </tr>
+            <tr>
+              <td><code>hbk add --list</code></td>
+              <td>List available optional modules</td>
+            </tr>
+            <tr>
               <td><code>hbk run</code></td>
               <td>Start dev server with hot-reload</td>
             </tr>
@@ -280,8 +294,8 @@
               <td>Scaffold a new resource (model, schema, service, route…)</td>
             </tr>
             <tr>
-              <td><code>hbk remove &lt;resource&gt;</code></td>
-              <td>Remove a resource and clean up all imports</td>
+              <td><code>hbk remove &lt;name&gt;</code></td>
+              <td>Remove a scaffolded resource <em>or</em> uninstall a module (auto-detected)</td>
             </tr>
             <tr>
               <td><code>hbk migrate create -m "msg"</code></td>
@@ -375,6 +389,90 @@
         ├── <span class="dir">tests/</span> <span class="comment"># Pytest Suite</span>
         ├── <span class="file">docker-compose.yml</span>
         └── <span class="file">requirements.txt</span>
+      </div>
+    </div>
+  </section>
+
+  <hr class="section-divider">
+
+  <!-- ============================================
+       STRIPE SECTION
+       ============================================ -->
+  <section class="quickstart" id="stripe">
+    <div class="section-container">
+      <div class="section-header reveal">
+        <span class="section-tag">// payments mode</span>
+        <h2 class="section-title">Stripe in <span class="gradient-text">One Flag</span></h2>
+        <p class="section-subtitle">
+          Pass <code style="color: var(--neon-cyan);">--stripe</code> at init &mdash; or run <code style="color: var(--neon-cyan);">hbk add stripe</code> in an existing project &mdash; to ship payments with a verified webhook,
+          DB-backed plans, subscriptions and payments. No extra wiring.
+        </p>
+      </div>
+
+      <div class="quickstart-steps">
+        <!-- Step 1 -->
+        <div class="step reveal">
+          <div class="step-number">1</div>
+          <div class="step-content">
+            <h3>Opt in at init</h3>
+            <p>The CLI installs the Stripe SDK, adds the required env vars, models, repositories, service and routes.
+              Already past <code>init</code>? Just run <code>hbk add stripe</code> &mdash; same result, no re-bootstrap.
+            </p>
+            <div class="code-block">
+              <span class="line"><span class="prompt-char">$</span> hbk init my_app --stripe</span>
+              <span class="line"><span class="prompt-char">$</span> <span class="comment"># or, on an existing project:</span></span>
+              <span class="line"><span class="prompt-char">$</span> hbk add stripe</span>
+              <span class="line"><span class="comment"># + app/services/payment.py, routes/payment.py</span></span>
+              <span class="line"><span class="comment"># + models: Plan, Subscription, Payment</span></span>
+              <span class="line"><span class="comment"># + STRIPE_API_KEY / STRIPE_WEBHOOK_SECRET in .env</span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="step reveal">
+          <div class="step-number">2</div>
+          <div class="step-content">
+            <h3>Create the tables</h3>
+            <p>Alembic autogenerate picks up the new models. Run the initial migration once.</p>
+            <div class="code-block">
+              <span class="line"><span class="prompt-char">$</span> hbk migrate create -m "add stripe tables"</span>
+              <span class="line"><span class="prompt-char">$</span> hbk migrate apply</span>
+              <span class="line"><span class="comment"># tables: plans, subscriptions, payments</span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="step reveal">
+          <div class="step-number">3</div>
+          <div class="step-content">
+            <h3>Endpoints ready out of the box</h3>
+            <p>A full payment surface, all under <code>/payments</code>.</p>
+            <div class="code-block">
+              <span class="line">GET&nbsp;&nbsp;/payments/plans</span>
+              <span class="line">GET&nbsp;&nbsp;/payments/subscriptions/me</span>
+              <span class="line">GET&nbsp;&nbsp;/payments/me</span>
+              <span class="line">POST /payments/checkout-session</span>
+              <span class="line">POST /payments/webhook&nbsp;&nbsp;<span class="comment"># Stripe signature verified</span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4 -->
+        <div class="step reveal">
+          <div class="step-number">4</div>
+          <div class="step-content">
+            <h3>Webhook events persisted automatically</h3>
+            <p>The webhook handler verifies the Stripe signature and updates your DB &mdash; idempotent, retry-safe, and
+              tenant-aware via metadata.</p>
+            <div class="code-block">
+              <span class="line"><span class="comment"># checkout.session.completed       → Payment row</span></span>
+              <span class="line"><span class="comment"># payment_intent.succeeded/failed  → Payment row (upsert)</span></span>
+              <span class="line"><span class="comment"># customer.subscription.*          → Subscription row (upsert)</span></span>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </section>

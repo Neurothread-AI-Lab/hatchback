@@ -5,6 +5,7 @@ from .commands.run import handle_run
 from .commands.migrate import handle_migrate
 from .commands.make import handle_make
 from .commands.remove import handle_remove
+from .commands.add import handle_add
 from .commands.upgrade import handle_upgrade
 from .commands.seed import handle_seed
 from .commands.test import handle_test
@@ -100,11 +101,19 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
 
     remove_parser = subparsers.add_parser(
         "remove",
-        help="Remove a scaffolded resource and clean up all imports",
-        description="Remove a previously scaffolded resource. Deletes model, schema, repository, service, route and test files, and cleans up __init__.py imports."
+        help="Remove a scaffolded resource or uninstall an optional module",
+        description="Remove a previously scaffolded resource OR uninstall an optional module (stripe, docker, ...). The command auto-detects which one based on the name."
     )
-    remove_parser.add_argument("resource", help="Name of the resource to remove (snake_case)")
+    remove_parser.add_argument("resource", help="Name of the resource or module to remove")
     remove_parser.add_argument("--force", "-f", action="store_true", help="Skip confirmation prompt")
+
+    add_parser = subparsers.add_parser(
+        "add",
+        help="Install an optional module (stripe, docker, ...) into the current project",
+        description="Install a Hatchback optional module from optional_templates into the current project. Use 'hbk add --list' to see what's available."
+    )
+    add_parser.add_argument("module", nargs="?", help="Module name to install (e.g. stripe, docker)")
+    add_parser.add_argument("--list", action="store_true", help="List available modules and exit")
 
     seed_parser = subparsers.add_parser(
         "seed", 
@@ -140,6 +149,7 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
     elif args.command == "migrate": handle_migrate(args)
     elif args.command == "make": handle_make(args)
     elif args.command == "remove": handle_remove(args)
+    elif args.command == "add": handle_add(args)
     elif args.command == "seed": handle_seed(args)
     elif args.command == "inspect": handle_inspect(args)
     elif args.command == "upgrade": handle_upgrade(args)
@@ -153,7 +163,8 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
         console.print("  [green]run[/green]       Run the development server")
         console.print("  [green]migrate[/green]   Manage database migrations")
         console.print("  [green]make[/green]      Scaffold a new resource")
-        console.print("  [green]remove[/green]    Remove a scaffolded resource")
+        console.print("  [green]remove[/green]    Remove a scaffolded resource or module")
+        console.print("  [green]add[/green]       Install an optional module (stripe, docker, ...)")
         console.print("  [green]seed[/green]      Seed database with default data")
         console.print("  [green]inspect[/green]   Inspect existing DB and scaffold")
         console.print("  [green]upgrade[/green]   Sync latest skills and infra files")

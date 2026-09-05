@@ -1,0 +1,24 @@
+{
+  "name": "stripe",
+  "description": "Stripe payment integration with plans, subscriptions and webhook persistence.",
+  "version": "1.0.0",
+  "requirements": ["stripe"],
+  "env_vars": {
+    "STRIPE_API_KEY": "sk_test_your_stripe_key",
+    "STRIPE_WEBHOOK_SECRET": "whsec_your_webhook_secret"
+  },
+  "routes": [
+    {"module": "payment", "router_var": "payment_router"}
+  ],
+  "models": [
+    {"module": "plan", "class": "Plan"},
+    {"module": "subscription", "class": "Subscription"},
+    {"module": "payment", "class": "Payment"}
+  ],
+  "repositories": [
+    {"module": "plan", "class": "PlanRepository"},
+    {"module": "subscription", "class": "SubscriptionRepository"},
+    {"module": "payment", "class": "PaymentRepository"}
+  ],
+  "post_install_message": "Tables 'plans', 'subscriptions', 'payments' will be created by the next migration. Set STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET in .env."
+}

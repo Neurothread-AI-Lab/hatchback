@@ -1,4 +1,3 @@
-
 ![Animated_Logo_GIF_Creation-ezgif com-video-to-gif-converter](https://github.com/user-attachments/assets/2a0bb698-bec4-4501-899e-fd4ab842d132)
 
 **The high-performance, drift-ready boilerplate for FastAPI.**
@@ -14,6 +13,8 @@ Hatchback is a powerful CLI tool designed to bootstrap and manage production-rea
 - **✅ Testing Ready**: Integrated `pytest` setup with `hbk test`.
 - **🐳 Dockerized**: Ready-to-deploy `docker-compose` setup with healthchecks.
 - **🤖 AI-Powered**: Built-in Agent Skills for GitHub Copilot and VS Code agent mode.
+- **🧩 Modular**: Grow projects with `hbk add <module>` &mdash; install integrations like Stripe or Docker into an existing project, no re-init.
+- **💳 Stripe Integration (opt-in)**: Checkout sessions, signed webhooks, and `plans`, `subscriptions` & `payments` tables wired into your DB.
 - **🏎️ Drift Mode**: A CLI that drives as good as it looks.
 
 ## 📦 Installation
@@ -38,11 +39,13 @@ You will be prompted for:
 - Database Name
 - Docker inclusion
 - **`uv` usage** (if installed, for faster setup)
+- **Stripe integration** (opt-in)
 
 **Options:**
 
 - `--use-uv`: Force usage of `uv` for virtualenv creation.
 - `--no-docker`: Skip Docker file generation.
+- `--stripe` / `--no-stripe`: Include or skip the Stripe payment stack.
 
 ### 2. Start the Engine
 
@@ -172,8 +175,63 @@ Hatchback projects ship with built-in [Agent Skills](https://docs.github.com/en/
 
 - **`hatchback`** — Full project overview, CLI commands, database config, auth system, and conventions.
 - **`clean-architecture`** — Layered architecture rules, code examples, anti-patterns, and testing patterns.
+- **`stripe`** — *(only when initialized with `--stripe`)* Stripe conventions: required metadata, webhook events, the `Plan` / `Subscription` / `Payment` models, and required env vars.
 
 These help AI coding assistants (GitHub Copilot, VS Code agent mode) understand your project structure and follow established patterns automatically.
+
+## 💳 Stripe Integration (opt-in)
+
+Enable Stripe at init time **or add it later** to an existing project &mdash; it ships as an [optional module](#-optional-modules-hbk-add):
+
+```bash
+hbk init my_project --stripe   # at init time
+hbk add stripe                  # or later, in an existing project
+```
+
+This adds:
+
+- `stripe` to `requirements.txt`
+- `STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET` to `.env` / `.env.example`
+- `app/services/payment.py` — `PaymentService` wrapping the Stripe SDK + persistence helpers
+- `app/routes/payment.py` — endpoints:
+  - `GET  /payments/plans` — list active plans
+  - `GET  /payments/subscriptions/me` — current tenant's subscriptions
+  - `GET  /payments/me` — current tenant's payments
+  - `POST /payments/checkout-session` — create a Stripe Checkout Session (auto-tags `tenant_id` & `user_id` in metadata)
+  - `POST /payments/webhook` — verified Stripe webhook receiver (persists events)
+- `app/models/{plan,subscription,payment}.py` + matching repositories
+- Three new tables on the next migration: `plans`, `subscriptions`, `payments`
+
+After init, set your keys in `.env` and run:
+
+```bash
+hbk migrate create -m "add stripe tables"
+hbk migrate apply
+```
+
+> **Webhook events persisted:** `checkout.session.completed`, `payment_intent.succeeded|payment_failed|canceled`, and `customer.subscription.created|updated|deleted`. They are linked back to your tenant via the `tenant_id` metadata that the checkout endpoint sets automatically.
+
+## 🧩 Optional Modules (`hbk add`)
+
+Hatchback ships integrations as **opt-in modules** so you can grow a project after `init` without re-bootstrapping it.
+
+```bash
+hbk add --list        # see what's available
+hbk add stripe        # add Stripe to an existing project
+hbk add docker        # add Dockerfile + docker-compose.yml
+hbk remove stripe     # uninstall (same command as for scaffolded resources; auto-detected)
+```
+
+Every module is described by a `module.json` manifest and the installer takes care of:
+
+- copying files into the project
+- appending pip packages to `requirements.txt` (encoding-preserving: utf-8 / utf-8-sig / utf-16)
+- adding env vars to `.env` and `.env.example` (only the missing ones)
+- registering routes in `app/routes/__init__.py`
+- registering models / repositories / services in their `__init__.py`
+- recording the install in `.hatchback/modules.json` so `hbk remove` can cleanly undo it
+
+Current modules: `stripe`, `docker`. See [ROADMAP.md](./ROADMAP.md) for what's next.
 
 ## 📂 Project Structure
 
@@ -205,26 +263,31 @@ my_project/
 
 ## 🔧 CLI Reference
 
-| Command | Description |
-|---|---|
-| `hbk init <name>` | Initialize a new project |
-| `hbk run` | Start dev server with hot-reload |
-| `hbk make <resource>` | Scaffold a new resource |
-| `hbk remove <resource>` | Remove a resource and clean up imports |
-| `hbk migrate create -m "msg"` | Create a new Alembic migration |
-| `hbk migrate apply` | Apply pending migrations |
-| `hbk migrate downgrade` | Rollback last migration (`-r -2` for multiple) |
-| `hbk seed` | Seed database with initial data |
-| `hbk inspect --url <db_url>` | Inspect existing DB and generate models |
-| `hbk upgrade` | Sync latest skills and infra files |
-| `hbk test` | Run the test suite |
+| Command                          | Description                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------- |
+| `hbk init <name>`              | Initialize a new project (add `--stripe` for payments)                         |
+| `hbk add <module>`             | Install an optional module into the current project (e.g.`stripe`, `docker`) |
+| `hbk add --list`               | List available optional modules                                                  |
+| `hbk run`                      | Start dev server with hot-reload                                                 |
+| `hbk make <resource>`          | Scaffold a new resource                                                          |
+| `hbk remove <resource\|module>` | Remove a scaffolded resource or uninstall a module (auto-detected)               |
+| `hbk migrate create -m "msg"`  | Create a new Alembic migration                                                   |
+| `hbk migrate apply`            | Apply pending migrations                                                         |
+| `hbk migrate downgrade`        | Rollback last migration (`-r -2` for multiple)                                 |
+| `hbk seed`                     | Seed database with initial data                                                  |
+| `hbk inspect --url <db_url>`   | Inspect existing DB and generate models                                          |
+| `hbk upgrade`                  | Sync latest skills and infra files                                               |
+| `hbk test`                     | Run the test suite                                                               |
+
+## 🗺️ Roadmap
+
+Track upcoming features and the catalogue of optional modules (Stripe✓, Docker✓, OAuth, S3, Celery, Sentry and more) in [ROADMAP.md](./ROADMAP.md). Contributions welcome &mdash; every module is a good first PR.
 
 ---
 
 *Built with 💖 and 🏎️ by Ignacio Bares(nachovoss) and the Hatchback Team.*
 
-
-##  Support
+## Support
 
 Hatchback is an open-source project. If you'd like to support the development, you can donate via Bitcoin:
 
@@ -233,4 +296,3 @@ Hatchback is an open-source project. If you'd like to support the development, y
 ![Bitcoin QR Code](https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=bc1q9fznxyf0skq8ux5ysrggw3veuqf92xtr25cccq)
 
 Thank you for your support!
-

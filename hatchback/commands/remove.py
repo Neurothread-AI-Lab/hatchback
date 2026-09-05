@@ -1,6 +1,12 @@
 import os
 from rich.prompt import Confirm
 from ..utils import console, to_pascal_case
+from ..modules import (
+    uninstall_module,
+    is_installed,
+    list_available_modules,
+    ModuleError,
+)
 
 
 def remove_resource(resource, force=False):
@@ -130,5 +136,43 @@ def _remove_line_from_file(filepath, line_to_remove, display_name):
         console.print(f"[yellow]Cleaned {display_name}[/yellow]")
 
 
+def remove_module(name: str, force: bool = False):
+    target_dir = os.getcwd()
+    if not is_installed(name, target_dir):
+        console.print(f"[yellow]Module '{name}' is not installed in this project.[/yellow]")
+        return
+
+    if not force:
+        if not Confirm.ask(
+            f"\n[bold red]Uninstall module '{name}'? Files and wiring will be removed.[/bold red]",
+            default=False,
+        ):
+            console.print("[dim]Aborted.[/dim]")
+            return
+
+    try:
+        uninstall_module(name, target_dir)
+    except ModuleError as e:
+        console.print(f"[bold red]Error:[/bold red] {e}")
+        return
+
+    console.print(f"\n[bold green]✅ Module '{name}' uninstalled.[/bold green]")
+    console.print(
+        "[dim]Note: review requirements.txt and create a migration if the module dropped tables.[/dim]"
+    )
+
+
+def _known_module_names() -> set:
+    return {m["name"] for m in list_available_modules()}
+
+
 def handle_remove(args):
-    remove_resource(args.resource, force=args.force)
+    name = args.resource
+    target_dir = os.getcwd()
+    # A module match wins only when it's actually installed in this project, or when
+    # the name is a known module that exists in optional_templates. Resources use
+    # the same flow as before.
+    if is_installed(name, target_dir) or name in _known_module_names():
+        remove_module(name, force=args.force)
+        return
+    remove_resource(name, force=args.force)
