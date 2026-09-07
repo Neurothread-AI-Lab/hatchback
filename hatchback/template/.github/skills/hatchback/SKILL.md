@@ -87,6 +87,8 @@ hatchback remove product        # asks for confirmation
 hatchback remove product --force # skips confirmation
 ```
 
+This deletes all 6 files created by `make` and removes the corresponding imports
+from all `__init__.py` files.
 
 ## Optional Modules (`hbk add`)
 
@@ -122,17 +124,13 @@ Conventions when working with a freshly-added module:
 Current modules (see `hbk add --list` for the up-to-date list):
 - `stripe` — Stripe Checkout + webhooks + `plans`/`subscriptions`/`payments` tables
 - `docker` — `Dockerfile` + `docker-compose.yml` + `.dockerignore`
-This deletes all 6 files created by `make` and removes the corresponding imports
-from all `__init__.py` files.
 
 ## Database & Migrations
 
 - **Engine**: PostgreSQL via `psycopg2-binary`
 - **ORM**: SQLAlchemy 2 with synchronous sessions
 - **Config**: `app/config/database.py` reads from `.env` (see `.env.example`)
-- **Migrations**: Alembic, configured in `
-- Docker is an **optional module**: if these files aren't present, install them with
-  `hbk add docker`.alembic.ini` and `alembic/`
+- **Migrations**: Alembic, configured in `alembic.ini` and `alembic/`
 
 After modifying a model, always run:
 ```bash
@@ -168,3 +166,5 @@ See `.env.example` for required vars:
 - `Dockerfile` — Python slim image, installs requirements, runs Uvicorn
 - `docker-compose.yml` — App + PostgreSQL service
 - Start DB only: `docker-compose up -d db`
+- Docker is an **optional module**: if these files aren't present, install them with
+  `hbk add docker`.
