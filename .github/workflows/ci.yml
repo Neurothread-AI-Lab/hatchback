@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -25,7 +28,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e . pytest httpx ruff
+          pip install -e . pytest httpx ruff stripe
           pip install -r hatchback/template/requirements.txt
 
       - name: Lint (syntax and undefined names)
@@ -36,5 +39,5 @@ jobs:
 
       - name: Run template app tests
         env:
-          SECRET_KEY: ci-test-secret-key
+          SECRET_KEY: ci-test-secret-key-at-least-32-chars-long
         run: cd hatchback/template && python -m pytest -q

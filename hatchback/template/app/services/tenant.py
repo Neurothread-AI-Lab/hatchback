@@ -21,7 +21,7 @@ class TenantService:
         return self.repository.get_by_subdomain(subdomain)
 
     def get_all_tenants(self, skip: int = 0, limit: int = 100):
-        return self.repository.get_all()[skip : skip + limit]
+        return self.repository.get_all(skip=skip, limit=limit)
 
     def create_tenant(self, tenant_data: TenantCreate) -> Tenant:
         tenant = Tenant(**tenant_data.model_dump())

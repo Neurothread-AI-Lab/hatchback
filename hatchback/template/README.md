@@ -32,8 +32,9 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
     DATABASE_HOSTNAME=localhost
     DATABASE_PORT=5432
     DATABASE_NAME=boilerplate_db
-    # Required: app fails fast at startup if SECRET_KEY is missing or empty
-    SECRET_KEY=<generate-with-secrets-token-urlsafe>
+    # Required: app fails fast at startup if SECRET_KEY is missing, a placeholder, or < 32 chars
+    # Generate with: python -c "import secrets; print(secrets.token_urlsafe(32))"
+    SECRET_KEY=
     # Comma-separated allowed CORS origins (never use '*' with credentials)
     CORS_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8000
     ```
@@ -79,7 +80,9 @@ it includes a complete payment stack:
 
 ```env
 STRIPE_API_KEY=sk_test_...
-STRIPE_WEBHOOK_SECRET=whsec_...
+# Required for webhooks: set your real signing secret from Stripe Dashboard or `stripe listen`
+# (empty or placeholder values fail fast with HTTP 500)
+STRIPE_WEBHOOK_SECRET=
 FRONTEND_URL=http://localhost:3000
 STRIPE_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000,http://localhost:5173
 ```

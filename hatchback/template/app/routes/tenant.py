@@ -1,8 +1,9 @@
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.config.database import get_db
+from app.config.limiter import limiter
 from app.schemas.tenant import TenantCreate, TenantResponse, TenantPublic, TenantUpdate
 from app.services.tenant import TenantService
 from app.dependencies import RoleChecker, get_current_active_user
@@ -10,7 +11,12 @@ from app.dependencies import RoleChecker, get_current_active_user
 router = APIRouter(prefix="/tenants", tags=["Tenants"])
 
 @router.get("/lookup", response_model=TenantPublic)
-def lookup_tenant(subdomain: str, db: Session = Depends(get_db)):
+@limiter.limit("20/minute")
+def lookup_tenant(
+    request: Request,
+    subdomain: str = Query(..., min_length=3, max_length=63, pattern="^[a-z0-9-]+$"),
+    db: Session = Depends(get_db),
+):
     """
     Public endpoint to resolve an active tenant by subdomain.
     Exposes only minimal public fields (id, name, subdomain).
@@ -26,10 +32,10 @@ def lookup_tenant(subdomain: str, db: Session = Depends(get_db)):
         
     return tenant
 
-@router.get("", response_model=List[TenantResponse], dependencies=[Depends(RoleChecker(["admin", "super_admin"]))])
+@router.get("", response_model=List[TenantResponse], dependencies=[Depends(RoleChecker(["super_admin"]))])
 async def get_all_tenants(
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_active_user),
 ):
@@ -107,7 +113,7 @@ def update_tenant(
 
     return service.update_tenant(tenant_id, tenant_update)
 
-@router.post("", response_model=TenantResponse, dependencies=[Depends(RoleChecker(["admin", "super_admin"]))])
+@router.post("", response_model=TenantResponse, dependencies=[Depends(RoleChecker(["super_admin"]))])
 async def create_tenant(
     tenant_data: TenantCreate,
     db: Session = Depends(get_db),

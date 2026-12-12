@@ -48,3 +48,29 @@ def test_docker_healthcheck_uses_python_urllib_without_curl():
     assert "urllib.request" in dockerfile
     assert "/health" in dockerfile
     assert "curl" not in dockerfile
+
+
+def test_handle_init_generates_secret_key_at_least_32_chars(tmp_path, monkeypatch):
+    from hatchback.commands.init import handle_init
+
+    monkeypatch.chdir(tmp_path)
+    args = argparse.Namespace(
+        project_name="myapp",
+        install=False,
+        no_install=True,
+        use_uv=False,
+        docker=False,
+        no_docker=True,
+        stripe=False,
+        no_stripe=True,
+    )
+    with patch("hatchback.commands.init.play_intro"), patch(
+        "hatchback.commands.init.Prompt.ask", return_value="app_db"
+    ):
+        handle_init(args)
+
+    env_text = (tmp_path / "myapp" / ".env").read_text(encoding="utf-8")
+    secret_lines = [line for line in env_text.splitlines() if line.startswith("SECRET_KEY=")]
+    assert len(secret_lines) == 1
+    secret_value = secret_lines[0].split("=", 1)[1].strip()
+    assert len(secret_value) >= 32

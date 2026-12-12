@@ -8,7 +8,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
-from app.config.settings import DEFAULT_CORS_ORIGINS, get_cors_origins, get_secret_key
+from app.config.settings import (
+    DEFAULT_CORS_ORIGINS,
+    get_cors_origins,
+    get_jwt_algorithm,
+    get_secret_key,
+)
 from app.models.tenant import Tenant
 from app.services.auth import AuthService
 
@@ -52,6 +57,62 @@ def test_secret_key_missing_fails_fast(monkeypatch):
         get_secret_key()
 
 
+def test_secret_key_rejects_short_and_placeholder_values(monkeypatch):
+    for short_key in ("x", "a" * 31, "   " + ("a" * 31) + "   "):
+        monkeypatch.setenv("SECRET_KEY", short_key)
+        with pytest.raises(RuntimeError, match="32"):
+            get_secret_key()
+
+    for placeholder in (
+        "<generate-with-secrets-token-urlsafe>",
+        "<GENERATE-WITH-SECRETS-TOKEN-URLSAFE>",
+        "your_secret_key",
+        "YOUR_SECRET_KEY",
+        "changeme",
+        "ChangeMe",
+        "secret",
+        "SECRET",
+        "replace_with_a_real_secret_key_here",
+    ):
+        monkeypatch.setenv("SECRET_KEY", placeholder)
+        with pytest.raises(RuntimeError, match="placeholder"):
+            get_secret_key()
+
+    valid_key = "a" * 32
+    monkeypatch.setenv("SECRET_KEY", f"  {valid_key}  ")
+    assert get_secret_key() == valid_key
+
+
+def test_jwt_algorithm_validation(monkeypatch, tmp_path):
+    monkeypatch.delenv("ALGORITHM", raising=False)
+    assert get_jwt_algorithm() == "HS256"
+
+    for alg in ("HS256", "HS384", "HS512"):
+        monkeypatch.setenv("ALGORITHM", alg)
+        assert get_jwt_algorithm() == alg
+
+    for bad_alg in ("none", "RS256", "hs256", "", "  "):
+        monkeypatch.setenv("ALGORITHM", bad_alg)
+        with pytest.raises(RuntimeError, match="ALGORITHM"):
+            get_jwt_algorithm()
+
+    template_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["SECRET_KEY"] = "valid-test-secret-key-at-least-32-chars"
+    env["ALGORITHM"] = "none"
+    env["PYTHONPATH"] = str(template_root)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", "import app.services.auth"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "ALGORITHM" in proc.stderr
+
+
 def test_auth_module_import_fails_fast_without_secret_key(tmp_path):
     template_root = Path(__file__).resolve().parents[1]
     env = {k: v for k, v in os.environ.items() if k != "SECRET_KEY"}
@@ -76,16 +137,49 @@ def test_cors_settings_defaults_and_rejects_wildcard(monkeypatch):
     assert origins == DEFAULT_CORS_ORIGINS
     assert "*" not in origins
 
-    monkeypatch.setenv("CORS_ORIGINS", "https://app.example.com, https://admin.example.com")
+    # Explicit empty CORS_ORIGINS disables cross-origin access (does NOT fall back to localhost)
+    for empty_val in ("", "   ", ","):
+        monkeypatch.setenv("CORS_ORIGINS", empty_val)
+        assert get_cors_origins() == []
+
+    monkeypatch.setenv("CORS_ORIGINS", "https://app.example.com/, https://admin.example.com/ ")
     assert get_cors_origins() == ["https://app.example.com", "https://admin.example.com"]
 
-    monkeypatch.setenv("CORS_ORIGINS", "*")
-    with pytest.raises(ValueError, match="CORS_ORIGINS"):
-        get_cors_origins()
+    for bad_cors in (
+        "*",
+        "https://app.example.com,*",
+        "https://*.example.com",
+        "null",
+        "NULL",
+        "https://app.example.com, Null",
+        "example.com",
+        "ftp://example.com",
+        "http://",
+        "https://user@app.example.com",
+    ):
+        monkeypatch.setenv("CORS_ORIGINS", bad_cors)
+        with pytest.raises(ValueError, match="CORS_ORIGINS"):
+            get_cors_origins()
 
-    monkeypatch.setenv("CORS_ORIGINS", "https://app.example.com,*")
-    with pytest.raises(ValueError, match="CORS_ORIGINS"):
-        get_cors_origins()
+
+def test_cors_empty_env_blocks_localhost_origin(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "")
+    custom_app = FastAPI()
+    custom_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=get_cors_origins(),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @custom_app.get("/ping")
+    def ping():
+        return {"ok": True}
+
+    tc = TestClient(custom_app)
+    resp = tc.get("/ping", headers={"Origin": "http://localhost:3000"})
+    assert "access-control-allow-origin" not in resp.headers
 
 
 def test_cors_headers_allow_configured_origin_and_block_unknown(client):

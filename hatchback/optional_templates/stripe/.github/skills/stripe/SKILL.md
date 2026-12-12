@@ -34,14 +34,13 @@ app/
 ## Required environment variables
 
 - `STRIPE_API_KEY` — secret key (`sk_test_...` or `sk_live_...`)
-- `STRIPE_WEBHOOK_SECRET` — webhook signing secret (`whsec_...`)
-- `FRONTEND_URL` — primary frontend origin allowed for checkout redirects (e.g. `http://localhost:3000`)
-- `STRIPE_ALLOWED_REDIRECT_ORIGINS` — optional comma-separated allowlist of origins for `success_url` / `cancel_url` (never `*`)
+- `STRIPE_WEBHOOK_SECRET` — webhook signing secret from Stripe Dashboard or `stripe listen` (left empty by default; whitespace is stripped and empty or placeholder values fail fast with HTTP 500)
+- `FRONTEND_URL` — primary frontend origin allowed for checkout redirects when `STRIPE_ALLOWED_REDIRECT_ORIGINS` is unset (e.g. `http://localhost:3000`)
+- `STRIPE_ALLOWED_REDIRECT_ORIGINS` — optional comma-separated allowlist of origins for `success_url` / `cancel_url` (never `*`; when set, supersedes `FRONTEND_URL`; invalid server config raises `RuntimeError` / HTTP 500)
 
-`STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET` are read in `PaymentService.__init__`. Without them the service warns
-on startup and webhook verification fails. Checkout sessions reject unknown/inactive `price_id`s (must match an active
+`STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET` are read in `PaymentService.__init__`. Without a valid `STRIPE_WEBHOOK_SECRET`, webhook verification fails fast with HTTP 500. Checkout sessions reject unknown/inactive `price_id`s (must match an active
 row in `plans`), derive/validate `mode` (`"subscription"` vs `"payment"`) from `plan.interval`, and reject redirect URLs
-whose origin is not in `STRIPE_ALLOWED_REDIRECT_ORIGINS` / `FRONTEND_URL`. Webhook persistence errors return HTTP 500
+whose origin is not in `STRIPE_ALLOWED_REDIRECT_ORIGINS` (or `FRONTEND_URL` if unset). Webhook persistence errors return HTTP 500
 so Stripe retries delivery.
 
 ## Endpoints
@@ -57,8 +56,10 @@ so Stripe retries delivery.
 ## Critical conventions
 
 1. **`tenant_id` metadata is required.** The checkout endpoint auto-injects
-   `metadata = {"tenant_id": ..., "user_id": ...}` so that the webhook can link
-   the resulting `Subscription` / `Payment` row back to the correct tenant.
+   `metadata = {"tenant_id": ..., "user_id": ...}` at the Checkout Session level
+   AND forwards it via `subscription_data.metadata` (for subscriptions) or
+   `payment_intent_data.metadata` (for one-time payments) so that the webhook can
+   link the resulting `Subscription` / `Payment` row back to the correct tenant.
    If you create Stripe objects outside this endpoint (Dashboard, Billing
    Portal, manual API calls), **you must set `tenant_id` in metadata** — the
    service logs a warning and skips the insert when it is missing.
@@ -85,9 +86,13 @@ so Stripe retries delivery.
    event, add a branch in `handle_webhook_event` and a corresponding
    `_record_*` helper — keep the dispatcher thin and the helpers idempotent.
 
-6. **Idempotency.** Every `_record_*` helper looks up the existing row by its
-   Stripe id first and updates it instead of inserting a duplicate. Preserve
-   this when adding new handlers; Stripe retries webhooks aggressively.
+6. **Idempotency & out-of-order delivery.** Every `_record_*` helper looks up
+   the existing row by its Stripe id first (including falling back to
+   `stripe_payment_intent_id` and backfilling `stripe_checkout_session_id` when
+   `payment_intent.succeeded` arrives before `checkout.session.completed`) and
+   handles `IntegrityError` races idempotently via rollback + re-fetch instead of
+   failing with a 500 retry loop. Preserve this when adding new handlers; Stripe
+   retries webhooks aggressively and does not guarantee event ordering.
 
 ## Local development
 

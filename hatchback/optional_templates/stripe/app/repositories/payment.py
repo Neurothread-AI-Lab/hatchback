@@ -9,6 +9,8 @@ class PaymentRepository(BaseRepository):
         super().__init__(db, Payment)
 
     def get_by_stripe_payment_intent_id(self, stripe_payment_intent_id: str):
+        if not stripe_payment_intent_id:
+            return None
         return (
             self.db.query(self.model)
             .filter(self.model.stripe_payment_intent_id == stripe_payment_intent_id)
@@ -16,6 +18,8 @@ class PaymentRepository(BaseRepository):
         )
 
     def get_by_stripe_checkout_session_id(self, stripe_checkout_session_id: str):
+        if not stripe_checkout_session_id:
+            return None
         return (
             self.db.query(self.model)
             .filter(self.model.stripe_checkout_session_id == stripe_checkout_session_id)

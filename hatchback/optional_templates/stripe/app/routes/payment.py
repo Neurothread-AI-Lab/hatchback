@@ -2,6 +2,7 @@ import logging
 
 from typing import Optional
 
+import stripe
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -74,8 +75,12 @@ def create_checkout_session(
             },
         )
         return {"id": session.id, "url": session.url}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except ValueError:
+        logger.warning("Invalid checkout session request", exc_info=True)
+        raise HTTPException(status_code=400, detail="Invalid checkout session request")
+    except RuntimeError:
+        logger.exception("Stripe checkout session handler is misconfigured")
+        raise HTTPException(status_code=500, detail="Payment service misconfigured")
     except Exception:
         logger.exception("Failed to create Stripe checkout session")
         raise HTTPException(status_code=502, detail="Failed to create checkout session")
@@ -84,19 +89,27 @@ def create_checkout_session(
 @router.post("/webhook")
 async def stripe_webhook(
     request: Request,
-    stripe_signature: str = Header(None, alias="stripe-signature"),
+    stripe_signature: Optional[str] = Header(None, alias="stripe-signature"),
     payment_service: PaymentService = Depends(get_payment_service),
 ):
+    if not stripe_signature or not stripe_signature.strip():
+        raise HTTPException(status_code=400, detail="Missing Stripe signature")
+
     payload = await request.body()
     try:
         event = payment_service.construct_webhook_event(payload, stripe_signature)
+    except stripe.SignatureVerificationError:
+        logger.warning("Invalid Stripe webhook signature")
+        raise HTTPException(status_code=400, detail="Invalid signature")
     except ValueError:
+        logger.warning("Invalid Stripe webhook payload")
         raise HTTPException(status_code=400, detail="Invalid payload")
     except RuntimeError:
         logger.exception("Stripe webhook handler is not configured")
         raise HTTPException(status_code=500, detail="Webhook handler misconfigured")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Webhook error: {e}")
+    except Exception:
+        logger.exception("Unexpected error verifying Stripe webhook")
+        raise HTTPException(status_code=500, detail="Internal webhook processing error")
 
     logger.info("Received Stripe event: %s", event["type"])
     try:

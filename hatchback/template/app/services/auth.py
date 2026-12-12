@@ -6,14 +6,14 @@ from uuid import UUID
 import bcrypt
 from jose import JWTError, jwt
 
-from app.config.settings import get_secret_key
+from app.config.settings import get_jwt_algorithm, get_secret_key
 from app.services.user import UserService
 from app.services.notification import NotificationService
 from fastapi import HTTPException
 
 SECRET_KEY = get_secret_key()
 
-ALGORITHM = env.get("ALGORITHM", "HS256")
+ALGORITHM = get_jwt_algorithm()
 ACCESS_TOKEN_EXPIRE_MINUTES = int(env.get("ACCESS_TOKEN_EXPIRE_MINUTES", 30))
 
 
