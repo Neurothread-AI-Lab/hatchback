@@ -1,39 +1,74 @@
-from datetime import datetime, timedelta
+"""Authentication service: password verification and post-quantum token flows.
+
+Password hashing intentionally remains **bcrypt** (Blowfish-based Eksblowfish,
+a symmetric/hash-based key-stretching primitive). Shor's quantum algorithm
+breaks asymmetric factoring and discrete-logarithm schemes (RSA, ECDSA,
+Ed25519 alone) but does NOT break symmetric password hashing; Grover's
+algorithm provides at most a quadratic speedup on offline brute force, which
+is mitigated by bcrypt's work factor and strong password entropy.
+
+Access and password-reset tokens are signed using post-quantum hybrid
+``EdDSA+ML-DSA-65`` signatures by default (see ``app/security/tokens.py``).
+"""
+
+from datetime import timedelta
 from os import environ as env
 from typing import Any, Dict, Optional
 from uuid import UUID
 
 import bcrypt
-from jose import JWTError, jwt
-
-from app.services.user import UserService
-from app.services.notification import NotificationService
 from fastapi import HTTPException
 
-SECRET_KEY = env.get("SECRET_KEY")
-if not SECRET_KEY:
-    # In production, this should raise an error. For boilerplate, we warn or set a default but ideally we force it.
-    # However, to avoid breaking local dev immediately without .env, we can keep a default but make it complex?
-    # Better: Raise error if not found, forcing user to set it in .env
-    # But for boilerplate generation, we provide .env.example.
-    # Let's stick to the user request: "Weak Default Secret Key".
-    # We will enforce it being set, or at least warn heavily.
-    # For now, let's use a stronger default but really we should rely on env.
-    SECRET_KEY = "CHANGE_THIS_TO_A_STRONG_SECRET_KEY_IN_PRODUCTION"
+from app.security.tokens import (
+    DEFAULT_ACCESS_TOKEN_EXPIRE_MINUTES,
+    DEFAULT_RESET_TOKEN_EXPIRE_MINUTES,
+    TOKEN_TYPE_ACCESS,
+    TOKEN_TYPE_RESET_PASSWORD,
+    TokenError,
+    TokenManager,
+    get_token_manager,
+)
+from app.services.notification import NotificationService
+from app.services.user import UserService
 
-ALGORITHM = env.get("ALGORITHM", "HS256")
-ACCESS_TOKEN_EXPIRE_MINUTES = int(env.get("ACCESS_TOKEN_EXPIRE_MINUTES", 30))
+# Valid 60-character $2b$12$ bcrypt hash (matching bcrypt.gensalt() cost 12)
+# used to equalize timing when authenticating a non-existent username/email.
+DUMMY_BCRYPT_HASH = (
+    "$2b$12$QGhhNaiOPwEnDLQruNQ3SOHe65K19u/33P82bnqR0zvPZ04IAgDZe"
+)
+
+
+def _access_token_expire_minutes() -> int:
+    return int(
+        env.get("ACCESS_TOKEN_EXPIRE_MINUTES", DEFAULT_ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
+
+
+def _reset_token_expire_minutes() -> int:
+    return int(
+        env.get("RESET_TOKEN_EXPIRE_MINUTES", DEFAULT_RESET_TOKEN_EXPIRE_MINUTES)
+    )
 
 
 class AuthService:
-    def __init__(self, db):
+    def __init__(self, db, token_manager: Optional[TokenManager] = None):
         self.user_service = UserService(db)
         self.notification_service = NotificationService()
+        self._injected_token_manager = token_manager
+
+    @property
+    def token_manager(self) -> TokenManager:
+        if self._injected_token_manager is not None:
+            return self._injected_token_manager
+        return get_token_manager()
 
     def verify_password(self, plain_password: str, hashed_password: str) -> bool:
-        return bcrypt.checkpw(
-            plain_password.encode("utf-8"), hashed_password.encode("utf-8")
-        )
+        try:
+            return bcrypt.checkpw(
+                plain_password.encode("utf-8"), hashed_password.encode("utf-8")
+            )
+        except ValueError:
+            return False
 
     def authenticate_user(
         self, username: str, password: str, tenant_id: UUID
@@ -43,14 +78,11 @@ class AuthService:
         if not user:
             # Check if username is email
             user = self.user_service.get_user_by_email_and_tenant(username, tenant_id)
-        
-        # Timing attack mitigation: Always verify password even if user is not found
-        # We use a dummy hash to simulate the work
+
+        # Timing attack mitigation: always run bcrypt verification even when
+        # the user does not exist, using a valid 60-char cost-12 bcrypt hash.
         if not user:
-            # Dummy hash verification to consume time
-            # This hash corresponds to "password"
-            dummy_hash = "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWrn96pzcFQ/4S.WBa.G.../1e"
-            self.verify_password(password, dummy_hash)
+            self.verify_password(password, DUMMY_BCRYPT_HASH)
             return None
 
         if not self.verify_password(password, user.hashed_password):
@@ -69,20 +101,46 @@ class AuthService:
     def create_access_token(
         self, data: dict, expires_delta: Optional[timedelta] = None
     ) -> str:
-        to_encode = data.copy()
-        if expires_delta:
-            expire = datetime.now() + expires_delta
-        else:
-            expire = datetime.now() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-        to_encode.update({"exp": expire})
-        encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-        return encoded_jwt
+        delta = (
+            expires_delta
+            if expires_delta is not None
+            else timedelta(minutes=_access_token_expire_minutes())
+        )
+        token_type = data.get("type", TOKEN_TYPE_ACCESS)
+        return self.token_manager.create_token(
+            data,
+            token_type=token_type,
+            expires_delta=delta,
+        )
+
+    def create_password_reset_token(
+        self, user_id: UUID, expires_delta: Optional[timedelta] = None
+    ) -> str:
+        delta = (
+            expires_delta
+            if expires_delta is not None
+            else timedelta(minutes=_reset_token_expire_minutes())
+        )
+        return self.token_manager.create_token(
+            {"sub": str(user_id)},
+            token_type=TOKEN_TYPE_RESET_PASSWORD,
+            expires_delta=delta,
+        )
 
     def decode_access_token(self, token: str) -> Optional[dict]:
         try:
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-            return payload
-        except JWTError:
+            return self.token_manager.verify_token(
+                token, expected_type=TOKEN_TYPE_ACCESS
+            )
+        except TokenError:
+            return None
+
+    def decode_password_reset_token(self, token: str) -> Optional[dict]:
+        try:
+            return self.token_manager.verify_token(
+                token, expected_type=TOKEN_TYPE_RESET_PASSWORD
+            )
+        except TokenError:
             return None
 
     def forgot_password(self, email: str, tenant_id: UUID):
@@ -91,33 +149,42 @@ class AuthService:
             # Return silently to avoid email enumeration
             return
 
-        # Create reset token
-        reset_token = self.create_access_token(
-            data={"sub": str(user.id), "type": "reset_password"},
-            expires_delta=timedelta(minutes=15)
-        )
-        
-        # Send email
+        reset_token = self.create_password_reset_token(user.id)
         self.notification_service.send_password_recovery_email(user.email, reset_token)
 
     def reset_password(self, token: str, new_password: str):
-        payload = self.decode_access_token(token)
-        if not payload or payload.get("type") != "reset_password":
-             raise HTTPException(status_code=400, detail="error.invalid_or_expired_token")
-        
+        payload = self.decode_password_reset_token(token)
+        if not payload:
+            raise HTTPException(
+                status_code=400, detail="error.invalid_or_expired_token"
+            )
+
         user_id = payload.get("sub")
-        user = self.user_service.get_user_by_id(UUID(user_id))
+        if not user_id:
+            raise HTTPException(
+                status_code=400, detail="error.invalid_or_expired_token"
+            )
+        try:
+            parsed_user_id = UUID(str(user_id))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail="error.invalid_or_expired_token"
+            ) from exc
+
+        user = self.user_service.get_user_by_id(parsed_user_id)
         if not user:
-             raise HTTPException(status_code=400, detail="error.user_not_found")
-             
+            raise HTTPException(status_code=400, detail="error.user_not_found")
+
         self.user_service.update_user(user, {"password": new_password})
 
     def change_password(self, user_id: UUID, current_password: str, new_password: str):
         user = self.user_service.get_user_by_id(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="error.user_not_found")
-            
+
         if not self.verify_password(current_password, user.hashed_password):
-            raise HTTPException(status_code=400, detail="error.invalid_current_password")
-            
+            raise HTTPException(
+                status_code=400, detail="error.invalid_current_password"
+            )
+
         self.user_service.update_user(user, {"password": new_password})

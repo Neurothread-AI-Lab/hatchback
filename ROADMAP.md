@@ -72,6 +72,7 @@ The first batch of modules to ship once the extensions system is in place.
 
 Smaller improvements that don't fit the module system.
 
+- [X] Post-quantum hybrid authentication (`EdDSA+ML-DSA-65` / NIST FIPS 204 ML-DSA-65) for native access & password-reset tokens, with key-generation CLI (`python -m app.security.keys generate`) and opt-in legacy `HS256`
 - [ ] `hbk doctor` — diagnostic command (checks env vars, DB connectivity, migrations status, installed modules)
 - [ ] `hbk make` flags for partial scaffolds (e.g. `--no-test`, `--no-route`)
 - [ ] Better error messages when migrations fail

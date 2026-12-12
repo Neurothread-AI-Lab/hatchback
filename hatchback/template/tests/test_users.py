@@ -1,7 +1,7 @@
-import pytest
-from app.models.user import User
-from app.models.tenant import Tenant
 from app.dependencies import get_current_active_user
+from app.models.tenant import Tenant
+from app.models.user import User
+
 
 def test_get_users_admin(client, db_session):
     # Create a tenant
@@ -12,23 +12,27 @@ def test_get_users_admin(client, db_session):
 
     # Create an admin user
     admin_user = User(
+        username="admin",
         email="admin@example.com",
         hashed_password="hashed_password",
-        full_name="Admin User",
+        name="Admin",
+        surname="User",
         role="admin",
         tenant_id=tenant.id,
-        is_active=True
+        status="active",
     )
     db_session.add(admin_user)
-    
+
     # Create a regular user
     regular_user = User(
+        username="regular",
         email="user@example.com",
         hashed_password="hashed_password",
-        full_name="Regular User",
+        name="Regular",
+        surname="User",
         role="client",
         tenant_id=tenant.id,
-        is_active=True
+        status="active",
     )
     db_session.add(regular_user)
     db_session.commit()

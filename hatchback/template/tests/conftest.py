@@ -4,8 +4,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.main import app
 from app.config.database import Base, get_db
+from app.config.limiter import limiter
+from app.main import app
 
 # Use in-memory SQLite for tests
 SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
@@ -45,9 +46,11 @@ def client(db_session):
         finally:
             db_session.close()
 
+    limiter._storage.reset()
     app.dependency_overrides[get_db] = override_get_db
     
     with TestClient(app) as c:
         yield c
     
     app.dependency_overrides.clear()
+    limiter._storage.reset()

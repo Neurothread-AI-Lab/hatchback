@@ -66,8 +66,9 @@ def handle_init(args):
                     env_content = env_content.replace("DATABASE_NAME=boilerplate_db", f"DATABASE_NAME={db_name}")
                 else:
                     env_content += f"\nDATABASE_NAME={db_name}\n"
-                secret_key = secrets.token_urlsafe(32)
-                env_content += f"\nSECRET_KEY={secret_key}\n"
+                secret_key = secrets.token_urlsafe(48)
+                if "SECRET_KEY=your_secret_key" in env_content:
+                    env_content = env_content.replace("SECRET_KEY=your_secret_key", f"SECRET_KEY={secret_key}")
                 with open(env_path, "w") as f:
                     f.write(env_content)
 
@@ -149,6 +150,7 @@ def handle_init(args):
         elif not should_include_docker:
             next_steps.append("- (Ensure your Postgres database is running)\n")
 
+        next_steps.append("- python -m app.security.keys generate --out-dir keys  # generate persistent PQ auth keys\n")
         next_steps.append("- hatchback migrate create -m 'init'\n")
         next_steps.append("- hatchback migrate apply\n")
         next_steps.append("- hatchback seed\n")

@@ -9,7 +9,7 @@ description: >
 # Hatchback Project Skill
 
 This project was generated with **Hatchback** — a production-ready FastAPI boilerplate
-with SQLAlchemy 2, Alembic migrations, JWT auth, multi-tenancy, and Docker support.
+with SQLAlchemy 2, Alembic migrations, post-quantum hybrid (`EdDSA+ML-DSA-65`) auth, multi-tenancy, and Docker support.
 
 ## Architecture Overview
 
@@ -22,6 +22,7 @@ app/
 ├── services/        # Business logic — orchestrates repositories
 ├── routes/          # HTTP endpoints — thin controllers, delegates to services
 ├── schemas/         # Pydantic v2 request/response schemas
+├── security/        # Post-quantum (EdDSA+ML-DSA-65) key & token management
 ├── config/          # Database connection, rate limiter, settings
 ├── dependencies.py  # FastAPI dependency injection (auth, services)
 ```
@@ -140,11 +141,13 @@ hatchback migrate apply
 
 ## Authentication & Multi-tenancy
 
-- JWT tokens via `python-jose[cryptography]`
-- Password hashing via `passlib[bcrypt]`
+- Post-quantum hybrid bearer & password-reset tokens (`EdDSA+ML-DSA-65` default, plus `ML-DSA-65` and opt-in legacy `HS256`) implemented in `app/security/tokens.py` and `app/security/keys.py` using `cryptography>=48.0.0` (FIPS 204 ML-DSA-65 + Ed25519)
+- Strict token verification: explicit `alg` match (no `none`/confusion), `kid`, UTC `iat`/`nbf`/`exp`, `iss`/`aud`, and `type` separation (`access` vs `reset_password`)
+- Key generation CLI: `python -m app.security.keys generate --out-dir keys` (or `--format env`)
+- Password hashing via `bcrypt` (symmetric/hash-based, not threatened by Shor's algorithm) with valid cost-12 dummy-hash timing mitigation
 - Multi-tenant: every user belongs to a `Tenant`; tokens include `tenant_id`
 - Auth dependencies in `app/dependencies.py`:
-  - `get_current_user` — validates JWT, returns user
+  - `get_current_user` — validates access token (`type="access"`), returns user
   - `get_current_active_user` — checks user status is "active"
   - `RoleChecker(["admin"])` — role-based access control
 
@@ -158,7 +161,10 @@ hatchback migrate apply
 
 See `.env.example` for required vars:
 - `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `DATABASE_HOSTNAME`, `DATABASE_PORT`, `DATABASE_NAME`
-- `SECRET_KEY` — JWT signing key (auto-generated on `hatchback init`)
+- `APP_ENV` — `development` (ephemeral PQ keys with warning if unset) or `production` (fail-fast if PQ keys unset)
+- `AUTH_TOKEN_ALGORITHM` — `EdDSA+ML-DSA-65` (default), `ML-DSA-65`, or `HS256`
+- `PQ_SIGNING_KEY_PATH` / `PQ_PUBLIC_KEY_PATH` (or `PQ_SIGNING_KEY_B64` / `PQ_PUBLIC_KEY_B64`) — post-quantum keypair (`python -m app.security.keys generate`)
+- `SECRET_KEY` — required ONLY when `AUTH_TOKEN_ALGORITHM=HS256` (no insecure default)
 - `MAILERSEND_API_KEY`, `MAILERSEND_FROM_EMAIL`, `MAILERSEND_FROM_NAME`
 
 ## Docker
