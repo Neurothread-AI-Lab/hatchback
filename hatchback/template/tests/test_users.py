@@ -12,23 +12,25 @@ def test_get_users_admin(client, db_session):
 
     # Create an admin user
     admin_user = User(
+        username="adminuser",
         email="admin@example.com",
         hashed_password="hashed_password",
-        full_name="Admin User",
+        name="Admin User",
         role="admin",
         tenant_id=tenant.id,
-        is_active=True
+        status="active",
     )
     db_session.add(admin_user)
     
     # Create a regular user
     regular_user = User(
+        username="regularuser",
         email="user@example.com",
         hashed_password="hashed_password",
-        full_name="Regular User",
+        name="Regular User",
         role="client",
         tenant_id=tenant.id,
-        is_active=True
+        status="active",
     )
     db_session.add(regular_user)
     db_session.commit()

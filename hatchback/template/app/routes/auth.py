@@ -48,7 +48,7 @@ def register_user(
         tenant,
         user.name,
         user.surname,
-        user.role
+        role="client",
     )
     token_data = {
         "id": str(new_user.id),

@@ -38,8 +38,8 @@ setup(
     ],
     python_requires='>=3.8',
     project_urls={
-        "Homepage": "https://github.com/nachovoss/hatchback",
-        "Source": "https://github.com/nachovoss/hatchback",
-        "Tracker": "https://github.com/nachovoss/hatchback/issues",
+        "Homepage": "https://github.com/Neurothread-AI-Lab/hatchback",
+        "Source": "https://github.com/Neurothread-AI-Lab/hatchback",
+        "Tracker": "https://github.com/Neurothread-AI-Lab/hatchback/issues",
     },
 )

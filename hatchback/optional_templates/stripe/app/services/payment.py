@@ -1,6 +1,7 @@
 import logging
 import os
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 from uuid import UUID
 
 import stripe
@@ -13,6 +14,69 @@ from app.repositories.plan import PlanRepository
 from app.repositories.subscription import SubscriptionRepository
 
 logger = logging.getLogger(__name__)
+
+ALLOWED_CHECKOUT_MODES = {"payment", "subscription"}
+DEFAULT_ALLOWED_REDIRECT_ORIGINS = (
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "http://localhost:8000",
+)
+
+
+def _normalize_origin(raw: str) -> str | None:
+    value = raw.strip()
+    if not value or value == "*" or "\\" in value:
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _get_allowed_redirect_origins() -> set[str]:
+    origins: set[str] = set()
+    configured_raw = os.getenv("STRIPE_ALLOWED_REDIRECT_ORIGINS", "")
+    frontend_url = os.getenv("FRONTEND_URL", "")
+
+    if configured_raw.strip():
+        for item in configured_raw.split(","):
+            if item.strip() == "*":
+                raise ValueError(
+                    "STRIPE_ALLOWED_REDIRECT_ORIGINS must not contain '*'."
+                )
+            normalized = _normalize_origin(item)
+            if normalized:
+                origins.add(normalized)
+
+    if frontend_url.strip():
+        normalized = _normalize_origin(frontend_url)
+        if normalized:
+            origins.add(normalized)
+
+    if not origins:
+        origins.update(DEFAULT_ALLOWED_REDIRECT_ORIGINS)
+
+    return origins
+
+
+def _validate_redirect_url(url: str, field_name: str, allowed_origins: set[str]) -> str:
+    if not url or not isinstance(url, str):
+        raise ValueError(f"{field_name} is required.")
+    if "\\" in url:
+        raise ValueError(f"Invalid {field_name}: backslashes are not permitted.")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid {field_name}: must be an absolute http(s) URL.")
+    if parsed.username or parsed.password:
+        raise ValueError(f"Invalid {field_name}: embedded credentials are not permitted.")
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    if origin not in allowed_origins:
+        raise ValueError(
+            f"Invalid {field_name}: origin '{origin}' is not in the allowed redirect origins."
+        )
+    return url
 
 
 def _to_datetime(ts):
@@ -50,15 +114,41 @@ class PaymentService:
         success_url: str,
         cancel_url: str,
         quantity: int = 1,
-        mode: str = "payment",
+        mode: str | None = None,
         customer_email: str | None = None,
         metadata: dict | None = None,
     ):
+        if quantity < 1:
+            raise ValueError("quantity must be at least 1.")
+
+        plan = self.plan_repo.get_by_stripe_price_id(price_id)
+        if not plan or not plan.is_active:
+            raise ValueError(f"Unknown or inactive price_id: '{price_id}'.")
+
+        expected_mode = "subscription" if plan.interval else "payment"
+        if mode is not None:
+            if mode not in ALLOWED_CHECKOUT_MODES:
+                raise ValueError(
+                    f"Disallowed checkout mode: '{mode}'. Allowed modes: {sorted(ALLOWED_CHECKOUT_MODES)}."
+                )
+            if mode != expected_mode:
+                raise ValueError(
+                    f"Checkout mode '{mode}' does not match plan mode '{expected_mode}'."
+                )
+
+        allowed_origins = _get_allowed_redirect_origins()
+        validated_success_url = _validate_redirect_url(
+            success_url, "success_url", allowed_origins
+        )
+        validated_cancel_url = _validate_redirect_url(
+            cancel_url, "cancel_url", allowed_origins
+        )
+
         return stripe.checkout.Session.create(
-            mode=mode,
-            line_items=[{"price": price_id, "quantity": quantity}],
-            success_url=success_url,
-            cancel_url=cancel_url,
+            mode=expected_mode,
+            line_items=[{"price": plan.stripe_price_id, "quantity": quantity}],
+            success_url=validated_success_url,
+            cancel_url=validated_cancel_url,
             customer_email=customer_email,
             metadata=metadata or {},
         )

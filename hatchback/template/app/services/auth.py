@@ -6,20 +6,12 @@ from uuid import UUID
 import bcrypt
 from jose import JWTError, jwt
 
+from app.config.settings import get_secret_key
 from app.services.user import UserService
 from app.services.notification import NotificationService
 from fastapi import HTTPException
 
-SECRET_KEY = env.get("SECRET_KEY")
-if not SECRET_KEY:
-    # In production, this should raise an error. For boilerplate, we warn or set a default but ideally we force it.
-    # However, to avoid breaking local dev immediately without .env, we can keep a default but make it complex?
-    # Better: Raise error if not found, forcing user to set it in .env
-    # But for boilerplate generation, we provide .env.example.
-    # Let's stick to the user request: "Weak Default Secret Key".
-    # We will enforce it being set, or at least warn heavily.
-    # For now, let's use a stronger default but really we should rely on env.
-    SECRET_KEY = "CHANGE_THIS_TO_A_STRONG_SECRET_KEY_IN_PRODUCTION"
+SECRET_KEY = get_secret_key()
 
 ALGORITHM = env.get("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(env.get("ACCESS_TOKEN_EXPIRE_MINUTES", 30))

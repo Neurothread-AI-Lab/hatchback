@@ -35,9 +35,14 @@ app/
 
 - `STRIPE_API_KEY` — secret key (`sk_test_...` or `sk_live_...`)
 - `STRIPE_WEBHOOK_SECRET` — webhook signing secret (`whsec_...`)
+- `FRONTEND_URL` — primary frontend origin allowed for checkout redirects (e.g. `http://localhost:3000`)
+- `STRIPE_ALLOWED_REDIRECT_ORIGINS` — optional comma-separated allowlist of origins for `success_url` / `cancel_url` (never `*`)
 
-Both are read in `PaymentService.__init__`. Without them the service warns
-on startup and webhook verification fails.
+`STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET` are read in `PaymentService.__init__`. Without them the service warns
+on startup and webhook verification fails. Checkout sessions reject unknown/inactive `price_id`s (must match an active
+row in `plans`), derive/validate `mode` (`"subscription"` vs `"payment"`) from `plan.interval`, and reject redirect URLs
+whose origin is not in `STRIPE_ALLOWED_REDIRECT_ORIGINS` / `FRONTEND_URL`. Webhook persistence errors return HTTP 500
+so Stripe retries delivery.
 
 ## Endpoints
 

@@ -1,39 +1,166 @@
-def test_read_main(client):
-    """
-    Test that the app is running (health check or similar).
-    Since we don't have a root endpoint, we check 404 or docs.
-    """
-    response = client.get("/docs")
-    assert response.status_code == 200
+from app.models.tenant import Tenant
+from app.models.user import User
+from app.services.auth import AuthService
 
-def test_create_tenant(client):
-    """
-    Test creating a new tenant.
-    """
-    response = client.post(
-        "/tenants",
-        json={"name": "Test Tenant", "subdomain": "test_subdomain", "domain": "test.com"}
+
+def _make_auth_header(db_session, user: User) -> dict:
+    auth_service = AuthService(db_session)
+    token = auth_service.create_access_token(
+        data={
+            "id": str(user.id),
+            "tenant_id": str(user.tenant_id),
+            "username": user.username,
+            "email": user.email,
+            "role": user.role,
+        }
     )
-    assert response.status_code == 200
-    data = response.json()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _seed_tenant_and_user(db_session, *, subdomain="acme", is_active=True, role="admin", status="active", username="user1", email="user1@example.com"):
+    tenant = Tenant(
+        name=f"Tenant {subdomain}",
+        subdomain=subdomain,
+        domain=f"{subdomain}.internal.example.com",
+        is_active=is_active,
+    )
+    db_session.add(tenant)
+    db_session.commit()
+    db_session.refresh(tenant)
+
+    user = User(
+        username=username,
+        email=email,
+        hashed_password="hashed_password",
+        role=role,
+        status=status,
+        tenant_id=tenant.id,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    return tenant, user
+
+
+def test_read_main(client):
+    """Test that docs and health check endpoints respond."""
+    assert client.get("/docs").status_code == 200
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok"}
+
+
+def test_tenants_require_authentication(client):
+    assert client.get("/tenants").status_code == 401
+    assert (
+        client.post(
+            "/tenants",
+            json={"name": "Anon Tenant", "subdomain": "anon-tenant", "domain": "anon.com"},
+        ).status_code
+        == 401
+    )
+
+
+def test_non_admin_cannot_list_or_create_tenants(client, db_session):
+    _, regular_user = _seed_tenant_and_user(
+        db_session, subdomain="client-org", role="client", username="clientuser", email="client@example.com"
+    )
+    headers = _make_auth_header(db_session, regular_user)
+
+    list_resp = client.get("/tenants", headers=headers)
+    assert list_resp.status_code == 403
+
+    create_resp = client.post(
+        "/tenants",
+        json={"name": "Forbidden Tenant", "subdomain": "forbidden-tenant", "domain": "f.com"},
+        headers=headers,
+    )
+    assert create_resp.status_code == 403
+
+
+def test_admin_can_create_and_list_tenants(client, db_session):
+    _, admin_user = _seed_tenant_and_user(
+        db_session, subdomain="admin-org", role="admin", username="adminuser", email="admin@example.com"
+    )
+    headers = _make_auth_header(db_session, admin_user)
+
+    create_resp = client.post(
+        "/tenants",
+        json={"name": "Test Tenant", "subdomain": "test-subdomain", "domain": "test.com"},
+        headers=headers,
+    )
+    assert create_resp.status_code == 200
+    data = create_resp.json()
     assert data["name"] == "Test Tenant"
     assert "id" in data
 
-def test_read_tenants(client):
-    """
-    Test reading tenants.
-    """
-    # Create a tenant first
-    client.post(
-        "/tenants",
-        json={"name": "Tenant 1", "subdomain": "subdomain1", "domain": "t1.com"}
+    list_resp = client.get("/tenants", headers=headers)
+    assert list_resp.status_code == 200
+    tenants = list_resp.json()
+    assert len(tenants) == 2
+
+
+def test_tenant_lookup_exposes_only_minimal_public_fields(client, db_session):
+    active_tenant, _ = _seed_tenant_and_user(
+        db_session, subdomain="public-org", is_active=True, username="u1", email="u1@example.com"
     )
-    client.post(
-        "/tenants",
-        json={"name": "Tenant 2", "subdomain": "subdomain2", "domain": "t2.com"}
+    _seed_tenant_and_user(
+        db_session, subdomain="inactive-org", is_active=False, username="u2", email="u2@example.com"
     )
 
-    response = client.get("/tenants")
-    assert response.status_code == 200
-    data = response.json()
-    assert len(data) == 2
+    resp = client.get("/tenants/lookup", params={"subdomain": "public-org"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body.keys()) == {"id", "name", "subdomain"}
+    assert body["id"] == str(active_tenant.id)
+    assert body["subdomain"] == "public-org"
+    assert "domain" not in body
+    assert "is_active" not in body
+    assert "created_at" not in body
+    assert "users" not in body
+
+    # Inactive tenant should not be exposed or distinguishable from non-existent
+    inactive_resp = client.get("/tenants/lookup", params={"subdomain": "inactive-org"})
+    assert inactive_resp.status_code == 404
+
+    missing_resp = client.get("/tenants/lookup", params={"subdomain": "does-not-exist"})
+    assert missing_resp.status_code == 404
+
+
+def test_put_tenants_me_respects_is_active_and_cannot_self_deactivate(client, db_session):
+    # 1. Active admin on active tenant can update name, but cannot set is_active=False
+    active_tenant, active_admin = _seed_tenant_and_user(
+        db_session, subdomain="live-org", is_active=True, role="admin", status="active", username="liveadmin", email="live@example.com"
+    )
+    headers = _make_auth_header(db_session, active_admin)
+
+    tenant_id = active_tenant.id
+    resp = client.put(
+        "/tenants/me",
+        json={"name": "Updated Live Org", "is_active": False},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["name"] == "Updated Live Org"
+    assert body["is_active"] is True
+
+    refreshed = db_session.query(Tenant).filter(Tenant.id == tenant_id).first()
+    assert refreshed is not None
+    assert refreshed.is_active is True
+
+    # 2. Inactive user is rejected
+    _, suspended_admin = _seed_tenant_and_user(
+        db_session, subdomain="susp-org", is_active=True, role="admin", status="suspended", username="suspadmin", email="susp@example.com"
+    )
+    susp_headers = _make_auth_header(db_session, suspended_admin)
+    resp_susp = client.put("/tenants/me", json={"name": "Should Fail"}, headers=susp_headers)
+    assert resp_susp.status_code == 400
+
+    # 3. Active admin belonging to an inactive tenant is rejected
+    _, inactive_tenant_admin = _seed_tenant_and_user(
+        db_session, subdomain="dead-org", is_active=False, role="admin", status="active", username="deadadmin", email="dead@example.com"
+    )
+    dead_headers = _make_auth_header(db_session, inactive_tenant_admin)
+    resp_dead = client.put("/tenants/me", json={"name": "Should Also Fail"}, headers=dead_headers)
+    assert resp_dead.status_code == 403

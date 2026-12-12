@@ -1,3 +1,7 @@
+import os
+
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only")
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine

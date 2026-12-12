@@ -67,7 +67,14 @@ def handle_init(args):
                 else:
                     env_content += f"\nDATABASE_NAME={db_name}\n"
                 secret_key = secrets.token_urlsafe(32)
-                env_content += f"\nSECRET_KEY={secret_key}\n"
+                if "SECRET_KEY=" in env_content:
+                    lines = env_content.splitlines()
+                    env_content = "\n".join(
+                        f"SECRET_KEY={secret_key}" if line.startswith("SECRET_KEY=") else line
+                        for line in lines
+                    ) + "\n"
+                else:
+                    env_content += f"\nSECRET_KEY={secret_key}\n"
                 with open(env_path, "w") as f:
                     f.write(env_content)
 

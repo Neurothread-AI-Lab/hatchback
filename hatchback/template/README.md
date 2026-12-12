@@ -32,7 +32,10 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
     DATABASE_HOSTNAME=localhost
     DATABASE_PORT=5432
     DATABASE_NAME=boilerplate_db
-    SECRET_KEY=your_secret_key
+    # Required: app fails fast at startup if SECRET_KEY is missing or empty
+    SECRET_KEY=<generate-with-secrets-token-urlsafe>
+    # Comma-separated allowed CORS origins (never use '*' with credentials)
+    CORS_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8000
     ```
 
 4.  **Database Migrations**:
@@ -77,6 +80,8 @@ it includes a complete payment stack:
 ```env
 STRIPE_API_KEY=sk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...
+FRONTEND_URL=http://localhost:3000
+STRIPE_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000,http://localhost:5173
 ```
 
 **Endpoints:**

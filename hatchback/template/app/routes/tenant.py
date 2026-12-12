@@ -5,45 +5,39 @@ from sqlalchemy.orm import Session
 from app.config.database import get_db
 from app.schemas.tenant import TenantCreate, TenantResponse, TenantPublic, TenantUpdate
 from app.services.tenant import TenantService
-from app.dependencies import get_current_user, RoleChecker, get_current_active_user
+from app.dependencies import RoleChecker, get_current_active_user
 
 router = APIRouter(prefix="/tenants", tags=["Tenants"])
 
 @router.get("/lookup", response_model=TenantPublic)
 def lookup_tenant(subdomain: str, db: Session = Depends(get_db)):
     """
-    Public endpoint to resolve a tenant by subdomain.
-    Used by the frontend to get the Tenant ID before login.
+    Public endpoint to resolve an active tenant by subdomain.
+    Exposes only minimal public fields (id, name, subdomain).
     """
     service = TenantService(db)
     tenant = service.get_tenant_by_subdomain(subdomain)
     
-    if not tenant:
+    if not tenant or not tenant.is_active:
         raise HTTPException(
             status_code=404,
             detail="Workspace not found"
         )
         
-    if not tenant.is_active:
-        raise HTTPException(
-            status_code=403,
-            detail="This workspace is inactive"
-        )
-        
     return tenant
 
-@router.get("", response_model=List[TenantResponse])
+@router.get("", response_model=List[TenantResponse], dependencies=[Depends(RoleChecker(["admin", "super_admin"]))])
 async def get_all_tenants(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user=Depends(get_current_active_user),
 ):
     service = TenantService(db)
     tenants = service.get_all_tenants(skip, limit)
     return tenants
 
-@router.put("/me", response_model=TenantResponse, dependencies=[Depends(RoleChecker(["admin"]))])
+@router.put("/me", response_model=TenantResponse, dependencies=[Depends(RoleChecker(["admin", "super_admin"]))])
 def update_current_tenant(
     tenant_update: TenantUpdate,
     db: Session = Depends(get_db),
@@ -51,15 +45,27 @@ def update_current_tenant(
 ):
     """
     Update the current tenant.
-    Only accessible by users with 'admin' role.
+    Only accessible by active users with 'admin' or 'super_admin' role on an active tenant.
     """
+    if current_user.status != "active":
+        raise HTTPException(
+            status_code=400,
+            detail="error.inactive_user",
+        )
+
     service = TenantService(db)
+    tenant = service.get_tenant(current_user.tenant_id)
+    if not tenant or not tenant.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail="error.inactive_tenant",
+        )
+
     # Admins can't change the active status of their own tenant to avoid locking themselves out
     update_data = tenant_update.model_dump(exclude_unset=True)
-    if "is_active" in update_data:
-        del update_data["is_active"]
+    update_data.pop("is_active", None)
         
-    return service.update_tenant(current_user.tenant_id, tenant_update)
+    return service.update_tenant(current_user.tenant_id, TenantUpdate(**update_data))
 
 @router.put("/{tenant_id}", response_model=TenantResponse, dependencies=[Depends(RoleChecker(["admin", "super_admin"]))])
 def update_tenant(
@@ -101,11 +107,11 @@ def update_tenant(
 
     return service.update_tenant(tenant_id, tenant_update)
 
-@router.post("", response_model=TenantResponse)
+@router.post("", response_model=TenantResponse, dependencies=[Depends(RoleChecker(["admin", "super_admin"]))])
 async def create_tenant(
     tenant_data: TenantCreate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user=Depends(get_current_active_user),
 ):
     service = TenantService(db)
     tenant = service.create_tenant(tenant_data)
