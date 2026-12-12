@@ -24,7 +24,7 @@ from app.security.tokens import (
     DEFAULT_RESET_TOKEN_EXPIRE_MINUTES,
     TOKEN_TYPE_ACCESS,
     TOKEN_TYPE_RESET_PASSWORD,
-    TokenError,
+    TokenInvalidError,
     TokenManager,
     get_token_manager,
 )
@@ -106,10 +106,9 @@ class AuthService:
             if expires_delta is not None
             else timedelta(minutes=_access_token_expire_minutes())
         )
-        token_type = data.get("type", TOKEN_TYPE_ACCESS)
         return self.token_manager.create_token(
             data,
-            token_type=token_type,
+            token_type=TOKEN_TYPE_ACCESS,
             expires_delta=delta,
         )
 
@@ -128,19 +127,21 @@ class AuthService:
         )
 
     def decode_access_token(self, token: str) -> Optional[dict]:
+        token_manager = self.token_manager
         try:
-            return self.token_manager.verify_token(
+            return token_manager.verify_token(
                 token, expected_type=TOKEN_TYPE_ACCESS
             )
-        except TokenError:
+        except TokenInvalidError:
             return None
 
     def decode_password_reset_token(self, token: str) -> Optional[dict]:
+        token_manager = self.token_manager
         try:
-            return self.token_manager.verify_token(
+            return token_manager.verify_token(
                 token, expected_type=TOKEN_TYPE_RESET_PASSWORD
             )
-        except TokenError:
+        except TokenInvalidError:
             return None
 
     def forgot_password(self, email: str, tenant_id: UUID):

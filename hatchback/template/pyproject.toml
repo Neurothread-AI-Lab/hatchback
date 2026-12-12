@@ -17,6 +17,12 @@ dependencies = [
     "mailersend",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "httpx",
+]
+
 [tool.ruff]
 line-length = 88
 target-version = "py310"

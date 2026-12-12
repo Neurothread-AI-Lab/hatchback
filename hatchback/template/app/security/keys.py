@@ -18,6 +18,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import secrets
 import stat
 import sys
 import warnings
@@ -41,10 +43,34 @@ KEY_BUNDLE_VERSION = 1
 ED25519_KEY_LEN = 32
 MLDSA65_SEED_LEN = 32
 MLDSA65_PUBLIC_KEY_LEN = 1952
+MAX_KID_LENGTH = 128
+
+_B64URL_STRICT_RE = re.compile(r"\A[A-Za-z0-9_-]+={0,2}\Z")
+_DEV_TEST_ENVS = frozenset({"development", "dev", "local", "test", "testing"})
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 class KeyConfigurationError(ValueError):
     """Raised when post-quantum signing or verification keys are misconfigured."""
+
+
+def _validate_kid(kid: Any) -> str:
+    """Validate that a key ID is non-empty printable ASCII without outer whitespace."""
+    if not isinstance(kid, str):
+        raise KeyConfigurationError("Key ID (kid) must be a string.")
+    if not kid or kid.strip() != kid:
+        raise KeyConfigurationError(
+            "Key ID (kid) must be non-empty without leading or trailing whitespace."
+        )
+    if len(kid) > MAX_KID_LENGTH:
+        raise KeyConfigurationError(
+            f"Key ID (kid) must be at most {MAX_KID_LENGTH} characters."
+        )
+    if not all(0x20 <= ord(ch) <= 0x7E for ch in kid):
+        raise KeyConfigurationError(
+            "Key ID (kid) must contain only printable ASCII characters."
+        )
+    return kid
 
 
 def b64url_encode(data: bytes) -> str:
@@ -53,19 +79,28 @@ def b64url_encode(data: bytes) -> str:
 
 
 def b64url_decode(data: str) -> bytes:
-    """Decode unpadded (or padded) URL-safe base64 strictly."""
+    """Decode unpadded (or properly padded) URL-safe base64 strictly."""
     if not isinstance(data, str) or not data:
         raise KeyConfigurationError("Base64 value must be a non-empty string.")
-    try:
-        raw = data.encode("ascii")
-    except UnicodeEncodeError as exc:
-        raise KeyConfigurationError("Base64 value must be ASCII.") from exc
+    if not _B64URL_STRICT_RE.match(data):
+        raise KeyConfigurationError("Invalid base64url characters.")
+    if "=" in data and len(data) % 4 != 0:
+        raise KeyConfigurationError("Invalid padded base64url length.")
 
+    unpadded = data.rstrip("=")
+    if not unpadded or len(unpadded) % 4 == 1:
+        raise KeyConfigurationError("Invalid base64url length.")
+
+    raw = unpadded.encode("ascii")
     padded = raw + b"=" * (-len(raw) % 4)
     try:
-        return base64.urlsafe_b64decode(padded)
+        decoded = base64.urlsafe_b64decode(padded)
     except Exception as exc:
         raise KeyConfigurationError(f"Invalid base64url encoding: {exc}") from exc
+
+    if b64url_encode(decoded) != unpadded:
+        raise KeyConfigurationError("Non-canonical base64url encoding.")
+    return decoded
 
 
 def compute_key_id(
@@ -97,11 +132,14 @@ class PQPublicKey:
     def __post_init__(self) -> None:
         if self.alg not in PQ_ALGORITHMS:
             raise KeyConfigurationError(f"Unsupported PQ algorithm: {self.alg!r}")
-        if not isinstance(self.kid, str) or not self.kid.strip():
-            raise KeyConfigurationError("Key ID (kid) must be a non-empty string.")
+        _validate_kid(self.kid)
         if self.alg == ALG_HYBRID_ED25519_MLDSA65 and self.ed25519_public_key is None:
             raise KeyConfigurationError(
                 "Hybrid EdDSA+ML-DSA-65 public key requires an Ed25519 public key."
+            )
+        if self.alg == ALG_MLDSA65 and self.ed25519_public_key is not None:
+            raise KeyConfigurationError(
+                "Pure ML-DSA-65 public key must not include an Ed25519 public key."
             )
 
     def mldsa65_raw_bytes(self) -> bytes:
@@ -126,11 +164,13 @@ class PQPublicKey:
         return payload
 
     def to_json(self, *, indent: Optional[int] = 2) -> str:
-        return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
+        return json.dumps(
+            self.to_dict(), indent=indent, sort_keys=True, allow_nan=False
+        )
 
     def to_b64(self) -> str:
         compact = json.dumps(
-            self.to_dict(), separators=(",", ":"), sort_keys=True
+            self.to_dict(), separators=(",", ":"), sort_keys=True, allow_nan=False
         ).encode("utf-8")
         return base64.b64encode(compact).decode("ascii")
 
@@ -139,7 +179,7 @@ class PQPublicKey:
         if not isinstance(data, Mapping):
             raise KeyConfigurationError("Public key bundle must be a JSON object.")
         version = data.get("version")
-        if version != KEY_BUNDLE_VERSION:
+        if type(version) is not int or version != KEY_BUNDLE_VERSION:
             raise KeyConfigurationError(
                 f"Unsupported public key bundle version: {version!r}"
             )
@@ -182,7 +222,13 @@ class PQPublicKey:
                     f"Failed to load Ed25519 public key: {exc}"
                 ) from exc
 
-        kid = data.get("kid") or compute_key_id(alg, mldsa_raw, ed_raw)
+        raw_kid = data.get("kid")
+        if raw_kid is None or raw_kid == "":
+            kid = compute_key_id(alg, mldsa_raw, ed_raw)
+        elif not isinstance(raw_kid, str):
+            raise KeyConfigurationError("Key ID (kid) must be a string.")
+        else:
+            kid = raw_kid
         return cls(
             alg=alg,
             kid=kid,
@@ -230,14 +276,17 @@ class PQKeyPair:
     def __post_init__(self) -> None:
         if self.alg not in PQ_ALGORITHMS:
             raise KeyConfigurationError(f"Unsupported PQ algorithm: {self.alg!r}")
-        if not isinstance(self.kid, str) or not self.kid.strip():
-            raise KeyConfigurationError("Key ID (kid) must be a non-empty string.")
+        _validate_kid(self.kid)
         if (
             self.alg == ALG_HYBRID_ED25519_MLDSA65
             and self.ed25519_private_key is None
         ):
             raise KeyConfigurationError(
                 "Hybrid EdDSA+ML-DSA-65 keypair requires an Ed25519 private key."
+            )
+        if self.alg == ALG_MLDSA65 and self.ed25519_private_key is not None:
+            raise KeyConfigurationError(
+                "Pure ML-DSA-65 keypair must not include an Ed25519 private key."
             )
 
     @property
@@ -269,11 +318,16 @@ class PQKeyPair:
         return payload
 
     def to_private_json(self, *, indent: Optional[int] = 2) -> str:
-        return json.dumps(self.to_private_dict(), indent=indent, sort_keys=True)
+        return json.dumps(
+            self.to_private_dict(), indent=indent, sort_keys=True, allow_nan=False
+        )
 
     def to_private_b64(self) -> str:
         compact = json.dumps(
-            self.to_private_dict(), separators=(",", ":"), sort_keys=True
+            self.to_private_dict(),
+            separators=(",", ":"),
+            sort_keys=True,
+            allow_nan=False,
         ).encode("utf-8")
         return base64.b64encode(compact).decode("ascii")
 
@@ -282,7 +336,7 @@ class PQKeyPair:
         if not isinstance(data, Mapping):
             raise KeyConfigurationError("Private key bundle must be a JSON object.")
         version = data.get("version")
-        if version != KEY_BUNDLE_VERSION:
+        if type(version) is not int or version != KEY_BUNDLE_VERSION:
             raise KeyConfigurationError(
                 f"Unsupported private key bundle version: {version!r}"
             )
@@ -327,7 +381,13 @@ class PQKeyPair:
             ed_pub_raw = ed_priv.public_key().public_bytes_raw()
 
         mldsa_pub_raw = mldsa_priv.public_key().public_bytes_raw()
-        kid = data.get("kid") or compute_key_id(alg, mldsa_pub_raw, ed_pub_raw)
+        raw_kid = data.get("kid")
+        if raw_kid is None or raw_kid == "":
+            kid = compute_key_id(alg, mldsa_pub_raw, ed_pub_raw)
+        elif not isinstance(raw_kid, str):
+            raise KeyConfigurationError("Key ID (kid) must be a string.")
+        else:
+            kid = raw_kid
         return cls(
             alg=alg,
             kid=kid,
@@ -369,39 +429,59 @@ class PQKeyPair:
         *,
         overwrite: bool = False,
     ) -> Tuple[Path, Path]:
-        """Persist private key (mode 0600) and public key (mode 0644) to disk."""
+        """Persist private key (mode 0600) and public key (mode 0644) atomically."""
         priv_p = Path(private_path)
         pub_p = Path(public_path)
 
         if not overwrite:
             for p in (priv_p, pub_p):
-                if p.exists():
+                if p.exists() or p.is_symlink():
                     raise FileExistsError(
                         f"Key file already exists: {p} (pass --force to overwrite)."
                     )
 
-        priv_p.parent.mkdir(parents=True, exist_ok=True)
-        pub_p.parent.mkdir(parents=True, exist_ok=True)
-
         priv_bytes = (self.to_private_json() + "\n").encode("utf-8")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        fd = os.open(str(priv_p), flags, stat.S_IRUSR | stat.S_IWUSR)
-        try:
-            os.write(fd, priv_bytes)
-        finally:
-            os.close(fd)
-        try:
-            os.chmod(priv_p, 0o600)
-        except OSError:
-            pass
+        pub_bytes = (self.public_key.to_json() + "\n").encode("utf-8")
 
-        pub_p.write_text(self.public_key.to_json() + "\n", encoding="utf-8")
-        try:
-            os.chmod(pub_p, 0o644)
-        except OSError:
-            pass
+        _atomic_write_bytes(priv_p, priv_bytes, stat.S_IRUSR | stat.S_IWUSR)
+        _atomic_write_bytes(pub_p, pub_bytes, 0o644)
 
         return priv_p, pub_p
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int) -> None:
+    """Write bytes atomically to a sibling temp file with exact permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+
+    fd = os.open(str(tmp_path), flags, mode)
+    try:
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write while persisting key file.")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def generate_keypair(
@@ -426,7 +506,9 @@ def generate_keypair(
         ed_priv.public_key().public_bytes_raw() if ed_priv is not None else None
     )
     resolved_kid = (
-        kid.strip() if kid else compute_key_id(alg, mldsa_pub_raw, ed_pub_raw)
+        _validate_kid(kid)
+        if kid is not None
+        else compute_key_id(alg, mldsa_pub_raw, ed_pub_raw)
     )
     return PQKeyPair(
         alg=alg,
@@ -436,14 +518,26 @@ def generate_keypair(
     )
 
 
-def _is_production_env(environ: Mapping[str, str]) -> bool:
-    app_env = (
+def _get_app_env(environ: Mapping[str, str]) -> str:
+    raw = (
         environ.get("APP_ENV")
         or environ.get("ENVIRONMENT")
         or environ.get("FASTAPI_ENV")
-        or "development"
+        or ""
     )
-    return app_env.strip().lower() in {"production", "prod"}
+    return raw.strip().lower()
+
+
+def is_dev_or_test_env(environ: Mapping[str, str]) -> bool:
+    """Return True only when APP_ENV/ENVIRONMENT/FASTAPI_ENV is explicitly dev/test."""
+    return _get_app_env(environ) in _DEV_TEST_ENVS
+
+
+def _allows_ephemeral_pq_keys(environ: Mapping[str, str]) -> bool:
+    if is_dev_or_test_env(environ):
+        return True
+    opt_in = (environ.get("ALLOW_EPHEMERAL_PQ_KEYS") or "").strip().lower()
+    return opt_in in _TRUTHY_ENV_VALUES
 
 
 def _verify_keypair_matches_public(
@@ -454,6 +548,11 @@ def _verify_keypair_matches_public(
         raise KeyConfigurationError(
             f"Signing key algorithm ({derived.alg}) does not match "
             f"public key algorithm ({public_key.alg})."
+        )
+    if derived.kid != public_key.kid:
+        raise KeyConfigurationError(
+            f"Signing key kid ({derived.kid!r}) does not match "
+            f"public key kid ({public_key.kid!r})."
         )
     if derived.mldsa65_raw_bytes() != public_key.mldsa65_raw_bytes():
         raise KeyConfigurationError(
@@ -502,9 +601,12 @@ def load_pq_keys_from_env(
     or base64-encoded JSON bundles (``PQ_SIGNING_KEY_B64`` / ``PQ_PUBLIC_KEY_B64``).
 
     If neither is configured:
-    - In production (``APP_ENV=production`` / ``ENVIRONMENT=production``), raises
-      :class:`KeyConfigurationError`.
-    - In development/test, generates an ephemeral keypair with a loud warning.
+    - When ``APP_ENV`` (or ``ENVIRONMENT`` / ``FASTAPI_ENV``) is explicitly one
+      of ``development``, ``dev``, ``local``, ``test``, ``testing`` (or
+      ``ALLOW_EPHEMERAL_PQ_KEYS=1`` is set), generates an ephemeral keypair
+      with a loud warning.
+    - Otherwise (unset, ``staging``, ``production``, etc.), fails closed by
+      raising :class:`KeyConfigurationError`.
     """
     env = os.environ if environ is None else environ
     if alg not in PQ_ALGORITHMS:
@@ -550,12 +652,14 @@ def load_pq_keys_from_env(
     if public_key is not None:
         return _with_kid_override(None, public_key, kid_override)
 
-    # No keys configured
-    if _is_production_env(env):
+    # No keys configured: fail closed unless explicitly in dev/test or opted in.
+    if not _allows_ephemeral_pq_keys(env):
+        detected_env = _get_app_env(env) or "<unset>"
         raise KeyConfigurationError(
-            "Post-quantum signing keys are not configured for production. "
+            f"Post-quantum signing keys are not configured (APP_ENV={detected_env}). "
             "Generate a keypair with 'python -m app.security.keys generate' "
-            "and set PQ_SIGNING_KEY_PATH or PQ_SIGNING_KEY_B64."
+            "and set PQ_SIGNING_KEY_PATH or PQ_SIGNING_KEY_B64 (or set "
+            "APP_ENV=development for ephemeral development keys)."
         )
 
     ephemeral = generate_keypair(alg=alg, kid=kid_override)
@@ -569,6 +673,84 @@ def load_pq_keys_from_env(
     logger.warning(msg)
     warnings.warn(msg, UserWarning, stacklevel=2)
     return ephemeral, ephemeral.public_key
+
+
+def _parse_verify_keys_json(raw_json: str, *, source: str) -> list[PQPublicKey]:
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise KeyConfigurationError(
+            f"Invalid JSON in {source}: {exc}"
+        ) from exc
+    if not isinstance(parsed, list):
+        raise KeyConfigurationError(
+            f"{source} must be a JSON array of public key bundles."
+        )
+    keys: list[PQPublicKey] = []
+    for item in parsed:
+        keys.append(PQPublicKey.from_dict(item))
+    return keys
+
+
+def load_pq_verify_keys_from_env(
+    alg: str,
+    environ: Optional[Mapping[str, str]] = None,
+) -> list[PQPublicKey]:
+    """Load additional/rotated verification public keys from env vars.
+
+    Supports ``PQ_VERIFY_KEYS_B64`` (base64-encoded JSON array of public key
+    bundles) and ``PQ_VERIFY_KEYS_PATH`` (path to a JSON array file).
+    """
+    env = os.environ if environ is None else environ
+    if alg not in PQ_ALGORITHMS:
+        raise KeyConfigurationError(f"Unsupported PQ algorithm: {alg!r}")
+
+    verify_b64 = (env.get("PQ_VERIFY_KEYS_B64") or "").strip()
+    verify_path = (env.get("PQ_VERIFY_KEYS_PATH") or "").strip()
+
+    loaded: list[PQPublicKey] = []
+    if verify_b64:
+        try:
+            decoded = base64.b64decode(verify_b64, validate=True).decode("utf-8")
+        except Exception as exc:
+            raise KeyConfigurationError(
+                f"Invalid base64 in PQ_VERIFY_KEYS_B64: {exc}"
+            ) from exc
+        loaded.extend(_parse_verify_keys_json(decoded, source="PQ_VERIFY_KEYS_B64"))
+
+    if verify_path:
+        path = Path(verify_path)
+        if not path.is_file():
+            raise KeyConfigurationError(
+                f"Verification keyring file not found: {path}"
+            )
+        loaded.extend(
+            _parse_verify_keys_json(
+                path.read_text(encoding="utf-8"), source="PQ_VERIFY_KEYS_PATH"
+            )
+        )
+
+    by_kid: dict[str, PQPublicKey] = {}
+    for pk in loaded:
+        if pk.alg != alg:
+            raise KeyConfigurationError(
+                f"Verification key {pk.kid!r} uses algorithm {pk.alg!r}, "
+                f"but AUTH_TOKEN_ALGORITHM is {alg!r}."
+            )
+        existing = by_kid.get(pk.kid)
+        if existing is not None:
+            if (
+                existing.mldsa65_raw_bytes() != pk.mldsa65_raw_bytes()
+                or existing.ed25519_raw_bytes() != pk.ed25519_raw_bytes()
+            ):
+                raise KeyConfigurationError(
+                    f"Conflicting verification public keys configured for "
+                    f"kid {pk.kid!r}."
+                )
+            continue
+        by_kid[pk.kid] = pk
+
+    return list(by_kid.values())
 
 
 def _build_cli_parser() -> argparse.ArgumentParser:

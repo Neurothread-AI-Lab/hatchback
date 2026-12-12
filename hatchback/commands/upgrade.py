@@ -1,9 +1,8 @@
+import filecmp
 import os
 import shutil
-import filecmp
-from rich.prompt import Confirm
-from ..utils import console
 
+from ..utils import console
 
 # Files that are safe to sync from the template into existing projects.
 # These are "infrastructure" files managed by hatchback, not user code.
@@ -19,6 +18,7 @@ EXCLUDE_FILES = {
     ".dockerignore",
     ".env",
     ".env.example",
+    ".gitignore",
     "requirements.txt",
     "pyproject.toml",
     "alembic.ini",

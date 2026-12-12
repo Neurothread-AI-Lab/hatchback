@@ -1,0 +1,31 @@
+# Environment & secrets (never commit!)
+.env
+.env.*
+!.env.example
+
+# Post-quantum & TLS private keys
+keys/
+pq_private*.json
+*.key
+
+# Python & virtual environments
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local databases & test/lint caches
+*.db
+*.sqlite
+*.sqlite3
+.pytest_cache/
+.ruff_cache/
+
+# Packaging & IDE
+build/
+dist/
+*.egg-info/
+.vscode/
+.idea/

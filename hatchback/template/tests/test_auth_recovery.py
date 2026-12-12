@@ -1,9 +1,9 @@
-import pytest
 from unittest.mock import MagicMock
-from app.services.auth import AuthService
-from app.services.notification import NotificationService
-from app.models.user import User
 from uuid import uuid4
+
+from app.models.user import User
+from app.services.auth import AuthService
+
 
 def test_forgot_password_sends_email(db_session):
     # Mock dependencies
@@ -44,11 +44,9 @@ def test_reset_password_success(db_session):
     auth_service = AuthService(db_session)
     auth_service.user_service = MagicMock()
     
-    # Create valid token
+    # Create valid password-reset token
     user_id = uuid4()
-    token = auth_service.create_access_token(
-        data={"sub": str(user_id), "type": "reset_password"}
-    )
+    token = auth_service.create_password_reset_token(user_id)
     
     # Setup mock user
     user = User(id=user_id)
@@ -60,4 +58,6 @@ def test_reset_password_success(db_session):
     # Verify update called
     auth_service.user_service.update_user.assert_called_once()
     assert auth_service.user_service.update_user.call_args[0][0] == user
-    assert auth_service.user_service.update_user.call_args[0][1] == {"password": "newpassword"}
+    assert auth_service.user_service.update_user.call_args[0][1] == {
+        "password": "newpassword"
+    }

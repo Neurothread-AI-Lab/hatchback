@@ -1,13 +1,91 @@
 import os
-import shutil
-import sys
-import subprocess
+import re
 import secrets
-from rich.prompt import Prompt, Confirm
+import shutil
+import subprocess
+import sys
+
 from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
 from rich.text import Text
-from ..utils import console, play_intro
-from ..modules import install_module, ModuleError
+
+from ..modules import ModuleError, install_module
+from ..utils import console, get_venv_executable, play_intro
+
+
+def _render_env_file(
+    env_example_content: str,
+    *,
+    db_name: str,
+    secret_key: str,
+    configure_pq_paths: bool = False,
+) -> str:
+    """Render initial .env content line-by-line from .env.example."""
+    lines = env_example_content.splitlines()
+    rendered: list[str] = []
+    seen_db = False
+    seen_secret = False
+    seen_pq_sign = False
+    seen_pq_pub = False
+
+    for line in lines:
+        stripped = line.lstrip()
+        if re.match(r"^DATABASE_NAME=", stripped):
+            rendered.append(f"DATABASE_NAME={db_name}")
+            seen_db = True
+        elif re.match(r"^#?\s*SECRET_KEY=", stripped):
+            rendered.append(f"SECRET_KEY={secret_key}")
+            seen_secret = True
+        elif configure_pq_paths and re.match(r"^#?\s*PQ_SIGNING_KEY_PATH=", stripped):
+            rendered.append("PQ_SIGNING_KEY_PATH=keys/pq_private.json")
+            seen_pq_sign = True
+        elif configure_pq_paths and re.match(r"^#?\s*PQ_PUBLIC_KEY_PATH=", stripped):
+            rendered.append("PQ_PUBLIC_KEY_PATH=keys/pq_public.json")
+            seen_pq_pub = True
+        else:
+            rendered.append(line)
+
+    if not seen_db:
+        rendered.append(f"DATABASE_NAME={db_name}")
+    if not seen_secret:
+        rendered.append(f"SECRET_KEY={secret_key}")
+    if configure_pq_paths:
+        if not seen_pq_sign:
+            rendered.append("PQ_SIGNING_KEY_PATH=keys/pq_private.json")
+        if not seen_pq_pub:
+            rendered.append("PQ_PUBLIC_KEY_PATH=keys/pq_public.json")
+
+    return "\n".join(rendered) + "\n"
+
+
+def _configure_pq_paths_in_env(env_path: str) -> None:
+    """Uncomment or set PQ_SIGNING_KEY_PATH and PQ_PUBLIC_KEY_PATH in .env."""
+    with open(env_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    lines = content.splitlines()
+    updated: list[str] = []
+    seen_sign = False
+    seen_pub = False
+
+    for line in lines:
+        stripped = line.lstrip()
+        if re.match(r"^#?\s*PQ_SIGNING_KEY_PATH=", stripped):
+            updated.append("PQ_SIGNING_KEY_PATH=keys/pq_private.json")
+            seen_sign = True
+        elif re.match(r"^#?\s*PQ_PUBLIC_KEY_PATH=", stripped):
+            updated.append("PQ_PUBLIC_KEY_PATH=keys/pq_public.json")
+            seen_pub = True
+        else:
+            updated.append(line)
+
+    if not seen_sign:
+        updated.append("PQ_SIGNING_KEY_PATH=keys/pq_private.json")
+    if not seen_pub:
+        updated.append("PQ_PUBLIC_KEY_PATH=keys/pq_public.json")
+
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(updated) + "\n")
 
 
 def handle_init(args):
@@ -60,17 +138,17 @@ def handle_init(args):
             env_example_path = os.path.join(target_dir, ".env.example")
             env_path = os.path.join(target_dir, ".env")
             if os.path.exists(env_example_path):
-                with open(env_example_path, "r") as f:
+                with open(env_example_path, "r", encoding="utf-8") as f:
                     env_content = f.read()
-                if "DATABASE_NAME=" in env_content:
-                    env_content = env_content.replace("DATABASE_NAME=boilerplate_db", f"DATABASE_NAME={db_name}")
-                else:
-                    env_content += f"\nDATABASE_NAME={db_name}\n"
                 secret_key = secrets.token_urlsafe(48)
-                if "SECRET_KEY=your_secret_key" in env_content:
-                    env_content = env_content.replace("SECRET_KEY=your_secret_key", f"SECRET_KEY={secret_key}")
-                with open(env_path, "w") as f:
-                    f.write(env_content)
+                rendered_env = _render_env_file(
+                    env_content,
+                    db_name=db_name,
+                    secret_key=secret_key,
+                    configure_pq_paths=False,
+                )
+                with open(env_path, "w", encoding="utf-8") as f:
+                    f.write(rendered_env)
 
             if should_include_docker:
                 try:
@@ -91,6 +169,7 @@ def handle_init(args):
         if should_include_stripe:
             console.print("[bold green]✅ Configuring Stripe payment integration...[/bold green]")
 
+        pq_keys_generated = False
         if should_install:
             venv_dir = os.path.join(target_dir, "venv")
             if use_uv:
@@ -110,9 +189,25 @@ def handle_init(args):
                     subprocess.run([pip_exe, "install", "-r", os.path.join(target_dir, "requirements.txt")], check=True, capture_output=True)
             console.print("[bold green]✓ Dependencies installed.[/bold green]")
 
+            venv_python = get_venv_executable("python", target_dir)
+            if venv_python == "python":
+                venv_python = sys.executable
+            with console.status("[bold green]Generating post-quantum signing keys...[/bold green]", spinner="dots"):
+                subprocess.run(
+                    [venv_python, "-m", "app.security.keys", "generate", "--out-dir", "keys"],
+                    cwd=target_dir,
+                    check=True,
+                    capture_output=True,
+                )
+            if os.path.exists(env_path):
+                _configure_pq_paths_in_env(env_path)
+            pq_keys_generated = True
+            console.print("[bold green]✓ Post-quantum signing keys generated in keys/.[/bold green]")
+
         db_started = False
-        if should_include_docker:
-            if Confirm.ask("[bold green]Start database container now?[/bold green]", default=True):
+        if should_include_docker and Confirm.ask(
+            "[bold green]Start database container now?[/bold green]", default=True
+        ):
                 try:
                     with console.status("[bold green]Starting database container...[/bold green]", spinner="dots"):
                         subprocess.run(["docker-compose", "up", "-d", "db"], cwd=target_dir, check=True, capture_output=True)
@@ -150,7 +245,14 @@ def handle_init(args):
         elif not should_include_docker:
             next_steps.append("- (Ensure your Postgres database is running)\n")
 
-        next_steps.append("- python -m app.security.keys generate --out-dir keys  # generate persistent PQ auth keys\n")
+        if not pq_keys_generated:
+            venv_py_hint = (
+                "venv\\Scripts\\python" if os.name == "nt" else "venv/bin/python"
+            )
+            next_steps.append(
+                f"- {venv_py_hint} -m app.security.keys generate --out-dir keys  "
+                "# then uncomment PQ_SIGNING_KEY_PATH & PQ_PUBLIC_KEY_PATH in .env\n"
+            )
         next_steps.append("- hatchback migrate create -m 'init'\n")
         next_steps.append("- hatchback migrate apply\n")
         next_steps.append("- hatchback seed\n")
@@ -167,6 +269,6 @@ def handle_init(args):
         if e.stdout:
             console.print(f"[dim]{e.stdout.decode()}[/dim]")
         sys.exit(1)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         console.print(f"[bold red]Error initializing project:[/bold red] {e}")
         sys.exit(1)

@@ -22,7 +22,9 @@ _KEYS_EXPORTS = frozenset(
         "PQKeyPair",
         "PQPublicKey",
         "generate_keypair",
+        "is_dev_or_test_env",
         "load_pq_keys_from_env",
+        "load_pq_verify_keys_from_env",
     }
 )
 

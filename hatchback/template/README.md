@@ -39,11 +39,13 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
     DATABASE_HOSTNAME=localhost
     DATABASE_PORT=5432
     DATABASE_NAME=boilerplate_db
+    APP_ENV=development
     AUTH_TOKEN_ALGORITHM=EdDSA+ML-DSA-65
+    AUTH_TOKEN_LEEWAY_SECONDS=30
     PQ_SIGNING_KEY_PATH=keys/pq_private.json
     PQ_PUBLIC_KEY_PATH=keys/pq_public.json
     ```
-    > **Note:** In development (`APP_ENV=development`), if no PQ keys are configured, the app generates an ephemeral in-memory keypair with a loud warning (tokens invalidate on restart). In production (`APP_ENV=production`), missing keys fail fast at startup. Never commit private keys to git.
+    > **Note:** Ephemeral in-memory keys are generated ONLY when `APP_ENV` (or `ENVIRONMENT` / `FASTAPI_ENV`) is explicitly `development`, `dev`, `local`, `test`, or `testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`). Unset, `staging`, and `production` fail fast at startup (`lifespan`) if keys are missing. Never commit private keys to git (`.gitignore` and `.dockerignore` exclude `keys/`, `pq_private*.json`, `*.key`, and `.env`).
 
 4.  **Database Migrations**:
     ```bash
@@ -79,11 +81,12 @@ Hatchback signs native access and password-reset tokens using **hybrid post-quan
 
 - **Hybrid Composite Scheme (`EdDSA+ML-DSA-65`, default)**: Combines classical RFC 8032 **Ed25519** (64 bytes) with NIST **FIPS 204 ML-DSA-65** (3,309 bytes) and FIPS 204 domain-separation context binding. **Both** signatures must verify over `base64url(header).base64url(payload)`, so token authenticity holds unless *both* classical elliptic-curve and post-quantum lattice assumptions are broken.
 - **Pure Post-Quantum (`ML-DSA-65`, opt-in)**: Set `AUTH_TOKEN_ALGORITHM=ML-DSA-65` for NIST FIPS 204 ML-DSA-65 only.
-- **Legacy Compatibility (`HS256`, opt-in)**: Set `AUTH_TOKEN_ALGORITHM=HS256` and provide a strong `SECRET_KEY` (no insecure default fallback; missing or placeholder secrets fail fast).
-- **Token Format & Strict Verification**: Compact JWT-like `header.payload.signature` with unpadded base64url, explicit `alg`, `typ="JWT"`, `kid`, timezone-aware UTC `iat`/`nbf`/`exp`, `iss`/`aud`, and strict `type` separation (`access` vs `reset_password` — reset tokens cannot authenticate API requests and access tokens cannot reset passwords). Algorithm confusion (`alg: "none"`, HS256-with-public-key, hybrid-to-single downgrade) is strictly rejected.
+- **Legacy Compatibility & Breaking Migration (`HS256`, opt-in)**: Set `AUTH_TOKEN_ALGORITHM=HS256` and provide a strong `SECRET_KEY` (no insecure default fallback; `<32`-character secrets fail fast outside dev/test). **Breaking claim-schema change**: pre-PR #3 `HS256` tokens lacked `iat`, `iss`, `aud`, and `type`, and new deployments default to `EdDSA+ML-DSA-65`. To accept in-flight pre-upgrade `HS256` access tokens during a migration window, keep `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; enforces signature and `exp`, treats missing `type` as `access` only) and set it to `false` once legacy tokens expire.
+- **Token Format & Strict Verification**: Compact JWT-like `header.payload.signature` with unpadded base64url, explicit `alg`, `typ="JWT"`, printable-ASCII `kid` (`<= 128` chars), strict JSON parsing (rejecting duplicate keys and `NaN`/`Infinity`), timezone-aware UTC `iat`/`nbf`/`exp` with `AUTH_TOKEN_LEEWAY_SECONDS` (default `30`s), `iss`/`aud`, and strict `type` separation (`access` vs `reset_password` — reset tokens cannot authenticate API requests and access tokens cannot reset passwords). Algorithm confusion (`alg: "none"`, HS256-with-public-key, hybrid-to-single downgrade) is strictly rejected.
+- **Token Size & Transport**: `EdDSA+ML-DSA-65` tokens are **~4,991 chars (~5.0 KB)** (`ML-DSA-65` **~4,903 chars**, `HS256` **~480 chars**). Because PQ tokens **exceed RFC 6265's 4,096-byte browser cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always pass them via the `Authorization: Bearer <token>` header—never in cookies—and configure reverse proxies for >= 8 KB headers (e.g. Nginx `large_client_header_buffers`).
 - **Password Hashing**: Passwords continue to use **bcrypt** (Blowfish-based Eksblowfish). Shor's algorithm threatens asymmetric factoring/discrete-log schemes, not symmetric/hash-based password stretching; Grover's algorithm provides at most a quadratic offline brute-force speedup, which is mitigated by bcrypt's work factor and password entropy.
 
-### Key Generation & Configuration
+### Key Generation, Rotation & Configuration
 
 ```bash
 # Write keys/pq_private.json (chmod 0600) and keys/pq_public.json (chmod 0644)
@@ -93,7 +96,7 @@ python -m app.security.keys generate --out-dir keys
 python -m app.security.keys generate --format env
 ```
 
-Verifier-only services can be configured with only `PQ_PUBLIC_KEY_PATH` (or `PQ_PUBLIC_KEY_B64`).
+Verifier-only services can be configured with only `PQ_PUBLIC_KEY_PATH` (or `PQ_PUBLIC_KEY_B64`), or a verification keyring via `PQ_VERIFY_KEYS_PATH` / `PQ_VERIFY_KEYS_B64` (JSON array of public key bundles). During zero-downtime key rotation, configure the new signing key (`PQ_SIGNING_KEY_*`) plus previous/next public keys in `PQ_VERIFY_KEYS_*`; verification dispatches strictly by header `kid` (unknown or missing `kid` is rejected), and updating `*_PATH` files on disk reloads automatically without restarting.
 
 ### Threat Model
 

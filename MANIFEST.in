@@ -1,4 +1,6 @@
 recursive-include hatchback/template *
+include hatchback/template/.gitignore
+include hatchback/template/.env.example
 recursive-include hatchback/template/.github *
 recursive-include hatchback/scaffold_templates *
 recursive-include hatchback/optional_templates *
