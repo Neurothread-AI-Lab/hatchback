@@ -37,21 +37,22 @@ def test_get_users_admin(client, db_session):
     db_session.add(regular_user)
     db_session.commit()
 
-    # Override dependency to authenticate as admin
-    client.app.dependency_overrides[get_current_active_user] = lambda: admin_user
+    try:
+        # Override dependency to authenticate as admin
+        client.app.dependency_overrides[get_current_active_user] = lambda: admin_user
 
-    response = client.get("/users")
-    assert response.status_code == 200
-    data = response.json()
-    assert len(data) == 2
-    assert data[0]["email"] == "admin@example.com"
-    assert data[1]["email"] == "user@example.com"
+        response = client.get("/users")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+        assert data[0]["email"] == "admin@example.com"
+        assert data[1]["email"] == "user@example.com"
 
-    # Override dependency to authenticate as regular user
-    client.app.dependency_overrides[get_current_active_user] = lambda: regular_user
+        # Override dependency to authenticate as regular user
+        client.app.dependency_overrides[get_current_active_user] = lambda: regular_user
 
-    response = client.get("/users")
-    assert response.status_code == 403
-
-    # Clean up overrides
-    client.app.dependency_overrides = {}
+        response = client.get("/users")
+        assert response.status_code == 403
+    finally:
+        # Clean up only our override
+        client.app.dependency_overrides.pop(get_current_active_user, None)

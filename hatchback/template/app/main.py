@@ -7,6 +7,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.config.limiter import limiter
+from app.config.settings import get_cors_origins
 from app.routes import routers
 from app.security.tokens import get_token_manager
 
@@ -34,7 +35,7 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-origins = ["*"]
+origins = get_cors_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,

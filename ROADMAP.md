@@ -2,7 +2,7 @@
 
 Living roadmap for upcoming features and optional modules. Tick the boxes as work lands.
 
-> Want to help? Open an issue or PR on [GitHub](https://github.com/nachovoss/hatchback) — every module on this list is a good first contribution.
+> Want to help? Open an issue or PR on [GitHub](https://github.com/Neurothread-AI-Lab/hatchback) — every module on this list is a good first contribution.
 
 ---
 
@@ -80,4 +80,4 @@ Smaller improvements that don't fit the module system.
 
 ---
 
-*Last updated: 2026-06-01 — see [git history](https://github.com/nachovoss/hatchback/commits/main/ROADMAP.md) for the latest changes.*
+*Last updated: 2026-06-01 — see [git history](https://github.com/Neurothread-AI-Lab/hatchback/commits/main/ROADMAP.md) for the latest changes.*

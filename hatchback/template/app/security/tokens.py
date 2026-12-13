@@ -27,6 +27,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from cryptography.exceptions import InvalidSignature
 
+from app.config.settings import get_secret_key, validate_secret_key
 from app.security.keys import (
     ALG_HS256,
     ALG_HYBRID_ED25519_MLDSA65,
@@ -39,7 +40,6 @@ from app.security.keys import (
     PQKeyPair,
     PQPublicKey,
     b64url_encode,
-    is_dev_or_test_env,
     load_pq_keys_from_env,
     load_pq_verify_keys_from_env,
 )
@@ -66,17 +66,6 @@ DEFAULT_RESET_TOKEN_EXPIRE_MINUTES = 15
 DEFAULT_TOKEN_LEEWAY_SECONDS = 30
 
 _B64URL_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
-
-_INSECURE_SECRET_PLACEHOLDERS = frozenset(
-    {
-        "your_secret_key",
-        "change_me",
-        "changeme",
-        "secret",
-        "secret_key",
-        "change_this_to_a_strong_secret_key_in_production",
-    }
-)
 
 
 class TokenError(Exception):
@@ -193,31 +182,12 @@ def _normalize_utc(dt: Optional[datetime]) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _validate_hs256_secret(
-    secret_key: Optional[str], *, allow_weak_secret: bool = False
-) -> bytes:
-    if not isinstance(secret_key, str) or not secret_key.strip():
-        raise TokenConfigurationError(
-            "SECRET_KEY must be set when AUTH_TOKEN_ALGORITHM=HS256. "
-            "No insecure default secret is allowed."
-        )
-    stripped = secret_key.strip()
-    if stripped.lower() in _INSECURE_SECRET_PLACEHOLDERS:
-        raise TokenConfigurationError(
-            "SECRET_KEY is set to a known insecure placeholder value. "
-            "Generate a strong random secret (e.g. `python -c "
-            "'import secrets; print(secrets.token_urlsafe(48))'`)."
-        )
-    if len(stripped) < 32:
-        msg = (
-            "SECRET_KEY must be at least 32 characters (256 bits) when "
-            "AUTH_TOKEN_ALGORITHM=HS256."
-        )
-        if not allow_weak_secret:
-            raise TokenConfigurationError(msg)
-        logger.warning(msg)
-        warnings.warn(msg, UserWarning, stacklevel=3)
-    return stripped.encode("utf-8")
+def _validate_hs256_secret(secret_key: Optional[str]) -> bytes:
+    try:
+        validated = validate_secret_key(secret_key)
+    except RuntimeError as exc:
+        raise TokenConfigurationError(str(exc)) from exc
+    return validated.encode("utf-8")
 
 
 class TokenManager:
@@ -235,7 +205,6 @@ class TokenManager:
         audience: Optional[str] = DEFAULT_AUDIENCE,
         leeway_seconds: int = DEFAULT_TOKEN_LEEWAY_SECONDS,
         accept_legacy_hs256_tokens: Optional[bool] = None,
-        allow_weak_secret: bool = False,
     ) -> None:
         if algorithm not in SUPPORTED_ALGORITHMS:
             raise TokenConfigurationError(
@@ -323,9 +292,7 @@ class TokenManager:
             self.keypair = keypair
             self.public_key = resolved_pub
         else:
-            self._secret_bytes = _validate_hs256_secret(
-                secret_key, allow_weak_secret=allow_weak_secret
-            )
+            self._secret_bytes = _validate_hs256_secret(secret_key)
 
     @classmethod
     def from_env(
@@ -402,14 +369,18 @@ class TokenManager:
                 accept_legacy_hs256_tokens=False,
             )
 
+        try:
+            secret_key = get_secret_key(env)
+        except RuntimeError as exc:
+            raise TokenConfigurationError(str(exc)) from exc
+
         return cls(
             algorithm=ALG_HS256,
-            secret_key=env.get("SECRET_KEY"),
+            secret_key=secret_key,
             issuer=issuer,
             audience=audience,
             leeway_seconds=leeway,
             accept_legacy_hs256_tokens=accept_legacy_hs256,
-            allow_weak_secret=is_dev_or_test_env(env),
         )
 
     def create_token(

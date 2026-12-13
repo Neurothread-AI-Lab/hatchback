@@ -1103,23 +1103,16 @@ def test_legacy_hs256_compat_migration_and_short_secret_rejection(monkeypatch):
     with pytest.raises(TokenInvalidError):
         strict_tm.verify_token(legacy_token, expected_type=TOKEN_TYPE_ACCESS)
 
-    # NB2: Short (<32 chars) SECRET_KEY fails fast outside dev/test, warns in dev
-    with pytest.raises(TokenConfigurationError, match="32 characters"):
-        TokenManager.from_env(
-            environ={
-                "APP_ENV": "production",
-                "AUTH_TOKEN_ALGORITHM": ALG_HS256,
-                "SECRET_KEY": "too-short-secret",
-            }
-        )
-    with pytest.warns(UserWarning, match="32 characters"):
-        TokenManager.from_env(
-            environ={
-                "APP_ENV": "development",
-                "AUTH_TOKEN_ALGORITHM": ALG_HS256,
-                "SECRET_KEY": "too-short-secret",
-            }
-        )
+    # NB2: Short (<32 chars) SECRET_KEY fails fast across all environments
+    for env_name in ("production", "development"):
+        with pytest.raises(TokenConfigurationError, match="32 characters"):
+            TokenManager.from_env(
+                environ={
+                    "APP_ENV": env_name,
+                    "AUTH_TOKEN_ALGORITHM": ALG_HS256,
+                    "SECRET_KEY": "too-short-secret",
+                }
+            )
 
 
 def test_clock_skew_leeway_default_and_boundaries():

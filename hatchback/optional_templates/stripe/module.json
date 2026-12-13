@@ -5,7 +5,9 @@
   "requirements": ["stripe"],
   "env_vars": {
     "STRIPE_API_KEY": "sk_test_your_stripe_key",
-    "STRIPE_WEBHOOK_SECRET": "whsec_your_webhook_secret"
+    "STRIPE_WEBHOOK_SECRET": "",
+    "FRONTEND_URL": "http://localhost:3000",
+    "STRIPE_ALLOWED_REDIRECT_ORIGINS": "http://localhost:3000,http://localhost:5173"
   },
   "routes": [
     {"module": "payment", "router_var": "payment_router"}

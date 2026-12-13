@@ -9,8 +9,6 @@ class UserBase(BaseModel):
     email: EmailStr
     name: Optional[str] = Field(None, max_length=100)
     surname: Optional[str] = Field(None, max_length=100)
-    role: Optional[str] = "client"
-    status: Optional[str] = "active"
 
 class UserCreate(UserBase):
     password: str = Field(..., min_length=8, max_length=100)
@@ -27,6 +25,8 @@ class UserUpdate(BaseModel):
 class UserResponse(UserBase):
     id: UUID
     tenant_id: UUID
+    role: Optional[str] = "client"
+    status: Optional[str] = "active"
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -44,6 +44,11 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
     AUTH_TOKEN_LEEWAY_SECONDS=30
     PQ_SIGNING_KEY_PATH=keys/pq_private.json
     PQ_PUBLIC_KEY_PATH=keys/pq_public.json
+    # Required only when AUTH_TOKEN_ALGORITHM=HS256 (fails fast if missing, placeholder, or < 32 chars):
+    # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    # SECRET_KEY=
+    # Comma-separated allowed CORS origins (never use '*' with credentials)
+    CORS_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8000
     ```
     > **Note:** Ephemeral in-memory keys are generated ONLY when `APP_ENV` (or `ENVIRONMENT` / `FASTAPI_ENV`) is explicitly `development`, `dev`, `local`, `test`, or `testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`). Unset, `staging`, and `production` fail fast at startup (`lifespan`) if keys are missing. Never commit private keys to git (`.gitignore` and `.dockerignore` exclude `keys/`, `pq_private*.json`, `*.key`, and `.env`).
 
@@ -81,7 +86,7 @@ Hatchback signs native access and password-reset tokens using **hybrid post-quan
 
 - **Hybrid Composite Scheme (`EdDSA+ML-DSA-65`, default)**: Combines classical RFC 8032 **Ed25519** (64 bytes) with NIST **FIPS 204 ML-DSA-65** (3,309 bytes) and FIPS 204 domain-separation context binding. **Both** signatures must verify over `base64url(header).base64url(payload)`, so token authenticity holds unless *both* classical elliptic-curve and post-quantum lattice assumptions are broken.
 - **Pure Post-Quantum (`ML-DSA-65`, opt-in)**: Set `AUTH_TOKEN_ALGORITHM=ML-DSA-65` for NIST FIPS 204 ML-DSA-65 only.
-- **Legacy Compatibility & Breaking Migration (`HS256`, opt-in)**: Set `AUTH_TOKEN_ALGORITHM=HS256` and provide a strong `SECRET_KEY` (no insecure default fallback; `<32`-character secrets fail fast outside dev/test). **Breaking claim-schema change**: pre-PR #3 `HS256` tokens lacked `iat`, `iss`, `aud`, and `type`, and new deployments default to `EdDSA+ML-DSA-65`. To accept in-flight pre-upgrade `HS256` access tokens during a migration window, keep `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; enforces signature and `exp`, treats missing `type` as `access` only) and set it to `false` once legacy tokens expire.
+- **Legacy Compatibility & Breaking Migration (`HS256`, opt-in)**: Set `AUTH_TOKEN_ALGORITHM=HS256` and provide a strong `SECRET_KEY` (no insecure default fallback; missing, placeholder, or `<32`-character secrets fail fast at startup). **Breaking claim-schema change**: pre-PR #3 `HS256` tokens lacked `iat`, `iss`, `aud`, and `type`, and new deployments default to `EdDSA+ML-DSA-65`. To accept in-flight pre-upgrade `HS256` access tokens during a migration window, keep `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; enforces signature and `exp`, treats missing `type` as `access` only) and set it to `false` once legacy tokens expire.
 - **Token Format & Strict Verification**: Compact JWT-like `header.payload.signature` with unpadded base64url, explicit `alg`, `typ="JWT"`, printable-ASCII `kid` (`<= 128` chars), strict JSON parsing (rejecting duplicate keys and `NaN`/`Infinity`), timezone-aware UTC `iat`/`nbf`/`exp` with `AUTH_TOKEN_LEEWAY_SECONDS` (default `30`s), `iss`/`aud`, and strict `type` separation (`access` vs `reset_password` — reset tokens cannot authenticate API requests and access tokens cannot reset passwords). Algorithm confusion (`alg: "none"`, HS256-with-public-key, hybrid-to-single downgrade) is strictly rejected.
 - **Token Size & Transport**: `EdDSA+ML-DSA-65` tokens are **~4,991 chars (~5.0 KB)** (`ML-DSA-65` **~4,903 chars**, `HS256` **~480 chars**). Because PQ tokens **exceed RFC 6265's 4,096-byte browser cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always pass them via the `Authorization: Bearer <token>` header—never in cookies—and configure reverse proxies for >= 8 KB headers (e.g. Nginx `large_client_header_buffers`).
 - **Password Hashing**: Passwords continue to use **bcrypt** (Blowfish-based Eksblowfish). Shor's algorithm threatens asymmetric factoring/discrete-log schemes, not symmetric/hash-based password stretching; Grover's algorithm provides at most a quadratic offline brute-force speedup, which is mitigated by bcrypt's work factor and password entropy.
@@ -116,7 +121,11 @@ it includes a complete payment stack:
 
 ```env
 STRIPE_API_KEY=sk_test_...
-STRIPE_WEBHOOK_SECRET=whsec_...
+# Required for webhooks: set your real signing secret from Stripe Dashboard or `stripe listen`
+# (empty or placeholder values fail fast with HTTP 500)
+STRIPE_WEBHOOK_SECRET=
+FRONTEND_URL=http://localhost:3000
+STRIPE_ALLOWED_REDIRECT_ORIGINS=http://localhost:3000,http://localhost:5173
 ```
 
 **Endpoints:**
