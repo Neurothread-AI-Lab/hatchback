@@ -6,6 +6,11 @@ __pycache__
 env/
 venv/
 .env
+.env.*
+!.env.example
+keys/
+*.key
+pq_private*.json
 .git
 .gitignore
 .vscode

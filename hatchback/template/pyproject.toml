@@ -1,3 +1,28 @@
+[project]
+name = "hatchback-app"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "sqlalchemy",
+    "alembic",
+    "psycopg2-binary",
+    "python-dotenv",
+    "pydantic[email]",
+    "cryptography>=48.0.0",
+    "passlib[bcrypt]",
+    "sqlalchemy-utils",
+    "slowapi",
+    "mailersend",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "httpx",
+]
+
 [tool.ruff]
 line-length = 88
 target-version = "py310"

@@ -97,38 +97,133 @@ def test_jwt_algorithm_validation(monkeypatch, tmp_path):
             get_jwt_algorithm()
 
     template_root = Path(__file__).resolve().parents[1]
-    env = os.environ.copy()
-    env["SECRET_KEY"] = "valid-test-secret-key-at-least-32-chars"
-    env["ALGORITHM"] = "none"
+    base_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in {
+            "SECRET_KEY",
+            "AUTH_TOKEN_ALGORITHM",
+            "ALGORITHM",
+            "APP_ENV",
+            "ENVIRONMENT",
+            "FASTAPI_ENV",
+            "ALLOW_EPHEMERAL_PQ_KEYS",
+            "PQ_SIGNING_KEY_PATH",
+            "PQ_PUBLIC_KEY_PATH",
+            "PQ_VERIFY_KEYS_PATH",
+            "PQ_SIGNING_KEY_B64",
+            "PQ_PUBLIC_KEY_B64",
+            "PQ_VERIFY_KEYS_B64",
+        }
+    }
+    base_env["PYTHONPATH"] = str(template_root)
+    base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    startup_cmd = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "with TestClient(app): pass\n"
+    )
+
+    for var_name in ("ALGORITHM", "AUTH_TOKEN_ALGORITHM"):
+        env = dict(base_env)
+        env["APP_ENV"] = "test"
+        env["SECRET_KEY"] = "valid-test-secret-key-at-least-32-chars"
+        env[var_name] = "none"
+        proc = subprocess.run(
+            [sys.executable, "-c", startup_cmd],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode != 0
+        assert "AUTH_TOKEN_ALGORITHM" in proc.stderr or "ALGORITHM" in proc.stderr
+
+
+def _clean_startup_env(template_root: Path) -> dict[str, str]:
+    stripped = {
+        "SECRET_KEY",
+        "AUTH_TOKEN_ALGORITHM",
+        "ALGORITHM",
+        "APP_ENV",
+        "ENVIRONMENT",
+        "FASTAPI_ENV",
+        "ALLOW_EPHEMERAL_PQ_KEYS",
+        "PQ_SIGNING_KEY_PATH",
+        "PQ_PUBLIC_KEY_PATH",
+        "PQ_VERIFY_KEYS_PATH",
+        "PQ_SIGNING_KEY_B64",
+        "PQ_PUBLIC_KEY_B64",
+        "PQ_VERIFY_KEYS_B64",
+    }
+    env = {k: v for k, v in os.environ.items() if k not in stripped}
     env["PYTHONPATH"] = str(template_root)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    proc = subprocess.run(
-        [sys.executable, "-c", "import app.services.auth"],
-        cwd=str(tmp_path),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode != 0
-    assert "ALGORITHM" in proc.stderr
+    return env
 
 
-def test_auth_module_import_fails_fast_without_secret_key(tmp_path):
+def test_startup_fails_fast_in_hs256_mode_without_strong_secret(tmp_path):
     template_root = Path(__file__).resolve().parents[1]
-    env = {k: v for k, v in os.environ.items() if k != "SECRET_KEY"}
-    env["PYTHONPATH"] = str(template_root)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    startup_cmd = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "with TestClient(app): pass\n"
+    )
 
-    # Run from empty tmp_path so no local .env file can supply SECRET_KEY
-    proc = subprocess.run(
-        [sys.executable, "-c", "import app.services.auth"],
+    for bad_secret in (None, "short", "your_secret_key"):
+        env = _clean_startup_env(template_root)
+        env["AUTH_TOKEN_ALGORITHM"] = "HS256"
+        env["APP_ENV"] = "test"
+        if bad_secret is not None:
+            env["SECRET_KEY"] = bad_secret
+
+        # Run from empty tmp_path so no local .env file can supply SECRET_KEY
+        proc = subprocess.run(
+            [sys.executable, "-c", startup_cmd],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode != 0
+        assert "SECRET_KEY" in proc.stderr
+
+
+def test_startup_fails_fast_in_pq_mode_without_keys_outside_dev_and_boots_in_test(tmp_path):
+    template_root = Path(__file__).resolve().parents[1]
+    startup_cmd = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "with TestClient(app) as c:\n"
+        "    assert c.get('/health').status_code == 200\n"
+    )
+
+    for app_env in ("production", None):
+        env = _clean_startup_env(template_root)
+        if app_env is not None:
+            env["APP_ENV"] = app_env
+        proc = subprocess.run(
+            [sys.executable, "-c", startup_cmd],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode != 0
+        assert "PQ_SIGNING_KEY" in proc.stderr
+
+    # Default PQ mode with APP_ENV=test boots cleanly without SECRET_KEY
+    test_env = _clean_startup_env(template_root)
+    test_env["APP_ENV"] = "test"
+    ok_proc = subprocess.run(
+        [sys.executable, "-c", startup_cmd],
         cwd=str(tmp_path),
-        env=env,
+        env=test_env,
         capture_output=True,
         text=True,
     )
-    assert proc.returncode != 0
-    assert "SECRET_KEY" in proc.stderr
+    assert ok_proc.returncode == 0, ok_proc.stderr
 
 
 def test_cors_settings_defaults_and_rejects_wildcard(monkeypatch):

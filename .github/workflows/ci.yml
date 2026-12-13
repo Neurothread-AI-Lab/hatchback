@@ -35,9 +35,12 @@ jobs:
         run: ruff check --select E9,F63,F7,F82 .
 
       - name: Run CLI, module, and Stripe tests
+        env:
+          APP_ENV: test
         run: python -m pytest tests -q
 
       - name: Run template app tests
         env:
+          APP_ENV: test
           SECRET_KEY: ci-test-secret-key-at-least-32-chars-long
         run: cd hatchback/template && python -m pytest -q

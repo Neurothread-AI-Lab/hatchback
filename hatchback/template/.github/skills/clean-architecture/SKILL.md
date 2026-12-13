@@ -25,6 +25,7 @@ Route  →  Service  →  Repository  →  Model
 | **Service** | `app/services/` | Business logic, validation, orchestration | Repository |
 | **Route** | `app/routes/` | HTTP interface, request/response handling | Service |
 | **Schema** | `app/schemas/` | Pydantic models for input validation and serialization | Nothing |
+| **Security** | `app/security/` | Cryptographic primitives (post-quantum `EdDSA+ML-DSA-65` keys & tokens) | Nothing |
 
 ## Rules
 

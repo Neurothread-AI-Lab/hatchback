@@ -49,7 +49,6 @@ def test_read_main(client):
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
 
-
 def test_tenants_require_authentication(client):
     assert client.get("/tenants").status_code == 401
     assert (

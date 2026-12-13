@@ -1,5 +1,5 @@
 import os
-from typing import List
+from typing import List, Mapping, Optional
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -37,33 +37,40 @@ INSECURE_SECRET_KEY_PLACEHOLDERS = {
     "replace_me",
     "replace-me",
     "replace_with_a_real_secret_key_here",
+    "change_this_to_a_strong_secret_key_in_production",
 }
 
 
-def get_secret_key() -> str:
-    """Return SECRET_KEY from environment or fail fast with a clear error."""
-    secret_key = (os.getenv("SECRET_KEY") or "").strip()
-    if not secret_key:
+def validate_secret_key(secret_key: Optional[str]) -> str:
+    """Validate SECRET_KEY strength and reject empty or placeholder values."""
+    if not isinstance(secret_key, str) or not secret_key.strip():
         raise RuntimeError(
             "SECRET_KEY environment variable is required and must not be empty. "
             "Set SECRET_KEY in your environment or .env file "
             "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\")."
         )
-    if secret_key.lower() in INSECURE_SECRET_KEY_PLACEHOLDERS or (
-        secret_key.startswith("<") and secret_key.endswith(">")
+    cleaned = secret_key.strip()
+    if cleaned.lower() in INSECURE_SECRET_KEY_PLACEHOLDERS or (
+        cleaned.startswith("<") and cleaned.endswith(">")
     ):
         raise RuntimeError(
             "SECRET_KEY must not be a placeholder value. "
             "Generate a strong random secret "
             "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\")."
         )
-    if len(secret_key) < MIN_SECRET_KEY_LENGTH:
+    if len(cleaned) < MIN_SECRET_KEY_LENGTH:
         raise RuntimeError(
             f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters long. "
             "Generate a strong random secret "
             "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\")."
         )
-    return secret_key
+    return cleaned
+
+
+def get_secret_key(environ: Optional[Mapping[str, str]] = None) -> str:
+    """Return SECRET_KEY from environment or fail fast with a clear error."""
+    env = os.environ if environ is None else environ
+    return validate_secret_key(env.get("SECRET_KEY"))
 
 
 def get_jwt_algorithm() -> str:

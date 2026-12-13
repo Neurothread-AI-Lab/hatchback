@@ -1,7 +1,7 @@
-import pytest
-from app.models.user import User
-from app.models.tenant import Tenant
 from app.dependencies import get_current_active_user
+from app.models.tenant import Tenant
+from app.models.user import User
+
 
 def test_get_users_admin(client, db_session):
     # Create a tenant
@@ -12,22 +12,24 @@ def test_get_users_admin(client, db_session):
 
     # Create an admin user
     admin_user = User(
-        username="adminuser",
+        username="admin",
         email="admin@example.com",
         hashed_password="hashed_password",
-        name="Admin User",
+        name="Admin",
+        surname="User",
         role="admin",
         tenant_id=tenant.id,
         status="active",
     )
     db_session.add(admin_user)
-    
+
     # Create a regular user
     regular_user = User(
-        username="regularuser",
+        username="regular",
         email="user@example.com",
         hashed_password="hashed_password",
-        name="Regular User",
+        name="Regular",
+        surname="User",
         role="client",
         tenant_id=tenant.id,
         status="active",
@@ -35,21 +37,22 @@ def test_get_users_admin(client, db_session):
     db_session.add(regular_user)
     db_session.commit()
 
-    # Override dependency to authenticate as admin
-    client.app.dependency_overrides[get_current_active_user] = lambda: admin_user
+    try:
+        # Override dependency to authenticate as admin
+        client.app.dependency_overrides[get_current_active_user] = lambda: admin_user
 
-    response = client.get("/users")
-    assert response.status_code == 200
-    data = response.json()
-    assert len(data) == 2
-    assert data[0]["email"] == "admin@example.com"
-    assert data[1]["email"] == "user@example.com"
+        response = client.get("/users")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+        assert data[0]["email"] == "admin@example.com"
+        assert data[1]["email"] == "user@example.com"
 
-    # Override dependency to authenticate as regular user
-    client.app.dependency_overrides[get_current_active_user] = lambda: regular_user
+        # Override dependency to authenticate as regular user
+        client.app.dependency_overrides[get_current_active_user] = lambda: regular_user
 
-    response = client.get("/users")
-    assert response.status_code == 403
-
-    # Clean up overrides
-    client.app.dependency_overrides = {}
+        response = client.get("/users")
+        assert response.status_code == 403
+    finally:
+        # Clean up only our override
+        client.app.dependency_overrides.pop(get_current_active_user, None)

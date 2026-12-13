@@ -1,8 +1,9 @@
 import os
-from rich.console import Console
-from rich.text import Text
-from rich.panel import Panel
+
 from rich import box
+from rich.console import Console
+from rich.panel import Panel
+from rich.text import Text
 
 console = Console()
 
@@ -44,12 +45,13 @@ def play_intro():
     )
 
 
-def get_venv_executable(name):
+def get_venv_executable(name, base_dir=None):
     """Returns the path to the executable in the virtual environment if it exists."""
+    venv_root = os.path.join(base_dir, "venv") if base_dir else "venv"
     if os.name == 'nt':
-        path = os.path.join("venv", "Scripts", name + ".exe")
+        path = os.path.join(venv_root, "Scripts", name + ".exe")
     else:
-        path = os.path.join("venv", "bin", name)
+        path = os.path.join(venv_root, "bin", name)
     if os.path.exists(path):
         return path
     return name

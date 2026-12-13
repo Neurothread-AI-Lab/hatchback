@@ -7,7 +7,7 @@ Hatchback is a powerful CLI tool designed to bootstrap and manage production-rea
 ## ✨ Features
 
 - **🚀 Production Ready**: SQLAlchemy 2.0, Pydantic v2, and Alembic pre-configured.
-- **🛡️ Secure by Default**: Rate limiting (SlowAPI), hardened Auth (JWT), secure secret generation, and non-root Docker containers.
+- **🛡️ Secure by Default**: Post-quantum hybrid (`EdDSA+ML-DSA-65`) token auth, rate limiting (SlowAPI), fail-fast key configuration, and non-root Docker containers.
 - **⚡ Blazing Fast**: Optional `uv` support for lightning-fast dependency management.
 - **🏗️ Clean Architecture**: Service-Repository pattern for maintainable code.
 - **✅ Testing Ready**: Integrated `pytest` setup with `hbk test`.
@@ -243,6 +243,7 @@ my_project/
 │   ├── config/       # Database, Security, Limiter config
 │   ├── models/       # SQLAlchemy Database Models
 │   ├── schemas/      # Pydantic Data Schemas
+│   ├── security/     # Post-Quantum (EdDSA+ML-DSA-65) Keys & Tokens
 │   ├── repositories/ # Data Access Layer (CRUD)
 │   ├── services/     # Business Logic
 │   ├── routes/       # API Endpoints
@@ -256,9 +257,15 @@ my_project/
 
 ## 🛡️ Security Features
 
+- **Post-Quantum Hybrid Auth (Default)**: Access and password-reset tokens are signed with composite **Ed25519 + NIST FIPS 204 ML-DSA-65** (`EdDSA+ML-DSA-65`) via PyCA `cryptography>=48.0.0`. Both classical and post-quantum signatures must verify, with strict algorithm pinning (no `alg: "none"` or downgrade/confusion), strict JSON parsing (no duplicate keys or `NaN`/`Infinity`), UTC `iat`/`nbf`/`exp` with configurable `AUTH_TOKEN_LEEWAY_SECONDS` (default `30`), `iss`/`aud`, `kid`, and `access` vs `reset_password` token-type isolation.
+  - Generate persistent keys inside a generated project with `venv/bin/python -m app.security.keys generate --out-dir keys` (or `--format env`).
+  - **Fail-closed startup**: `lifespan` validates token configuration at boot. Ephemeral keys are only generated when `APP_ENV` (or `ENVIRONMENT` / `FASTAPI_ENV`) is explicitly `development`, `dev`, `local`, `test`, or `testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`). Unset, `staging`, and `production` fail fast if signing/verification keys are missing.
+  - **Zero-downtime key rotation**: Configure `PQ_VERIFY_KEYS_PATH` or `PQ_VERIFY_KEYS_B64` (JSON array of public key bundles) alongside your active signing key; tokens are dispatched strictly by header `kid` and `*_PATH` key files reload automatically when updated on disk.
+  - **Token size & HTTP headers**: `EdDSA+ML-DSA-65` tokens are **~5.0 KB** (~4,991 chars; `ML-DSA-65` ~4,903 chars; `HS256` ~480 chars). Because PQ tokens **exceed the 4,096-byte RFC 6265 browser cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always send them in the `Authorization: Bearer <token>` header—never in cookies—and ensure reverse proxies allow >= 8 KB request headers.
+  - **Breaking HS256 migration**: Pre-PR #3 `HS256` tokens contained only user claims and `exp` (no `iat`/`iss`/`aud`/`type`), and upgrading without `.env` changes defaults to `EdDSA+ML-DSA-65`. Existing `HS256` deployments can migrate by setting `AUTH_TOKEN_ALGORITHM=HS256`, a strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; disable once pre-upgrade tokens expire).
+  - **Threat model**: Digital signatures are not subject to harvest-now-decrypt-later; PQ signing provides forward-safety of token authenticity against future cryptographically relevant quantum computers (CRQCs) and crypto-agility today. Pair with TLS 1.3 (and PQ key exchange at your proxy/CDN) for transport confidentiality.
+- **Password Hashing**: Uses **bcrypt** (symmetric/hash-based Eksblowfish, not threatened by Shor's algorithm) with constant-cost dummy-hash timing mitigation.
 - **Rate Limiting**: Built-in protection against brute-force attacks.
-- **Secure Headers**: Trusted host middleware configuration.
-- **Password Hashing**: Argon2/Bcrypt support via Passlib.
 - **Docker Security**: Runs as a non-root user to prevent container breakout.
 
 ## 🔧 CLI Reference

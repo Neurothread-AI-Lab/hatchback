@@ -6,9 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.routes import routers
 from app.config.limiter import limiter
 from app.config.settings import get_cors_origins
+from app.routes import routers
+from app.security.tokens import get_token_manager
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -19,6 +20,7 @@ async def lifespan(app: FastAPI):
     """Manage application lifecycle - startup and shutdown events"""
     # Startup
     logger.info("Starting up application...")
+    get_token_manager()
     yield
     # Shutdown
     logger.info("Shutting down application...")
