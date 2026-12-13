@@ -19,7 +19,7 @@ db_pool_size_overflow = int(os.getenv("DATABASE_POOL_SIZE_OVERFLOW", 10))
 
 
 SQLALCHEMY_DATABASE_URL = (
-    f"postgresql://{db_user_name}:{db_password}@{db_host}:{db_port}/{db_name}"
+    f"postgresql+psycopg2://{db_user_name}:{db_password}@{db_host}:{db_port}/{db_name}"
 )
 
 logger = logging.getLogger()

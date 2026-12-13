@@ -62,10 +62,11 @@ class InstallerTestCase(unittest.TestCase):
         # requirements.txt got stripe
         self.assertIn("stripe", self._read("requirements.txt").splitlines()[-1].strip())
 
-        # env vars present
+        # env vars present (STRIPE_WEBHOOK_SECRET must be empty, not a placeholder)
         env = self._read(".env")
         self.assertIn("STRIPE_API_KEY=", env)
-        self.assertIn("STRIPE_WEBHOOK_SECRET=", env)
+        self.assertIn("STRIPE_WEBHOOK_SECRET=\n", env)
+        self.assertNotIn("whsec_your_webhook_secret", env)
 
         # routes/__init__.py registers payment_router
         routes_init = self._read("app/routes/__init__.py")

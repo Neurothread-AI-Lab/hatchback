@@ -9,6 +9,8 @@ class SubscriptionRepository(BaseRepository):
         super().__init__(db, Subscription)
 
     def get_by_stripe_subscription_id(self, stripe_subscription_id: str):
+        if not stripe_subscription_id:
+            return None
         return (
             self.db.query(self.model)
             .filter(self.model.stripe_subscription_id == stripe_subscription_id)

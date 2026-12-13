@@ -23,7 +23,15 @@ class BaseRepository:
         if not db_obj:
             return None
         
-        obj_data = obj_in if isinstance(obj_in, dict) else obj_in.dict(exclude_unset=True)
+        obj_data = (
+            obj_in
+            if isinstance(obj_in, dict)
+            else (
+                obj_in.model_dump(exclude_unset=True)
+                if hasattr(obj_in, "model_dump")
+                else obj_in.dict(exclude_unset=True)
+            )
+        )
         
         for field, value in obj_data.items():
             setattr(db_obj, field, value)
