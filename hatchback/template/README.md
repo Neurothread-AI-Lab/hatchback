@@ -4,9 +4,9 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
 
 ## Features
 
-- **FastAPI**: Modern, fast (high-performance), web framework for building APIs with Python 3.6+ based on standard Python type hints.
-- **SQLAlchemy**: The Python SQL Toolkit and Object Relational Mapper.
-- **Alembic**: A lightweight database migration tool for usage with the SQLAlchemy Database Toolkit for Python.
+- **FastAPI**: Modern, fast (high-performance), web framework for building APIs with Python 3.10+ based on standard Python type hints.
+- **Async SQLAlchemy 2.x**: Non-blocking ORM via `AsyncSession`, `create_async_engine`, `async_sessionmaker`, and `asyncpg` (`aiosqlite` for tests).
+- **Alembic**: Database migration tool configured for async online (`connection.run_sync`) and offline migrations.
 - **Multi-tenancy**: Built-in support for multi-tenant architecture.
 - **Authentication**: Post-quantum hybrid (`EdDSA+ML-DSA-65`) bearer tokens by default, with bcrypt password hashing and optional legacy `HS256` compatibility.
 - **Repository Pattern**: Clean architecture using the repository pattern.
@@ -39,6 +39,8 @@ This is a boilerplate project for FastAPI with Alembic and SQLAlchemy, featuring
     DATABASE_HOSTNAME=localhost
     DATABASE_PORT=5432
     DATABASE_NAME=boilerplate_db
+    # Optional full DATABASE_URL (postgresql:// / postgres:// normalized to postgresql+asyncpg://):
+    # DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/boilerplate_db
     APP_ENV=development
     AUTH_TOKEN_ALGORITHM=EdDSA+ML-DSA-65
     AUTH_TOKEN_LEEWAY_SECONDS=30
@@ -167,6 +169,17 @@ a module that ships SQLAlchemy models, generate a migration:
 hbk migrate create -m "add <module> tables"
 hbk migrate apply
 ```
+
+## Migrating an existing generated project to async
+
+If you generated a project before Hatchback switched to SQLAlchemy 2.x async, review these breaking changes before upgrading:
+
+- **Sync `Session` -> `AsyncSession`**: `app/config/database.py` now exports `engine` (`create_async_engine`), `AsyncSessionLocal` (`async_sessionmaker(..., expire_on_commit=False)`), and `async def get_db()`. `app/main.py` calls `await engine.dispose()` on shutdown.
+- **URL Scheme & Drivers**: `requirements.txt` and `pyproject.toml` replace `psycopg2-binary` and `sqlalchemy-utils` with `sqlalchemy[asyncio]>=2.0.0`, `asyncpg`, `aiosqlite`, and `pytest-asyncio`. Production PostgreSQL URLs use `postgresql+asyncpg://`; plain `postgresql://` or `postgres://` `DATABASE_URL` values are normalized automatically.
+- **Awaitable Repositories, Services & Routes**: `BaseRepository`, domain repositories, services, and route handlers are now `async def` and use SQLAlchemy 2.0 `select(...)` + `await session.execute(...)` / `commit()` / `refresh()` / `delete()`. All callers must `await` repository and service methods.
+- **Eager Relationship Loading**: `expire_on_commit=False` and `lazy="selectin"` / `selectinload(...)` (e.g. `User.tenant`, `Subscription.plan`) prevent `MissingGreenlet` errors during async attribute access.
+- **Alembic & Seeding**: `alembic/env.py` uses `async_engine_from_config` + `connection.run_sync(...)`, and `seed.py` executes asynchronously via `asyncio.run(seed())`.
+- **Tests**: `tests/conftest.py` uses `pytest-asyncio`, `sqlite+aiosqlite`, and `httpx.AsyncClient` with `ASGITransport(app=app)` instead of synchronous `TestClient`.
 
 ## Project Structure
 

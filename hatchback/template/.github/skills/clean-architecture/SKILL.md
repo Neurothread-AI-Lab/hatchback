@@ -35,36 +35,36 @@ Routes only handle HTTP concerns — parse input, call a service, return a respo
 **No business logic in routes.** No direct database queries.
 
 ```python
-# ✅ CORRECT — route delegates to service
+# ✅ CORRECT — async route delegates to service
 @router.post("/", response_model=ProductResponse)
-def create(item: ProductCreate, service: ProductService = Depends(get_service)):
-    return service.create(item.model_dump())
+async def create(item: ProductCreate, service: ProductService = Depends(get_service)):
+    return await service.create(item.model_dump())
 
 # ❌ WRONG — route contains business logic and DB access
 @router.post("/")
-def create(item: ProductCreate, db: Session = Depends(get_db)):
+async def create(item: ProductCreate, db: AsyncSession = Depends(get_db)):
     product = Product(**item.model_dump())
     db.add(product)
-    db.commit()
+    await db.commit()
     return product
 ```
 
 ### 2. Services own business logic
 
 Services orchestrate repositories, apply rules, and raise HTTP exceptions when needed.
-A service receives a `db: Session` in its constructor and creates its own repository.
+A service receives a `db: AsyncSession` in its constructor and creates its own repository.
 
 ```python
 class ProductService:
-    def __init__(self, db: Session):
+    def __init__(self, db: AsyncSession):
         self.repo = ProductRepository(db)
 
-    def create(self, data: dict):
+    async def create(self, data: dict):
         # Business rule: validate, transform, then persist
-        return self.repo.create(data)
+        return await self.repo.create(data)
 
-    def get(self, id: UUID):
-        return self.repo.get_by_id(id)
+    async def get(self, id: UUID):
+        return await self.repo.get_by_id(id)
 ```
 
 Services may depend on **other services** (e.g. `AuthService` uses `UserService`),
@@ -72,32 +72,42 @@ but never on routes.
 
 ### 3. Repositories handle data access only
 
-Every repository extends `BaseRepository` which provides standard CRUD:
-- `get_all()` — list all records
-- `get_by_id(id)` — find by primary key
-- `create(obj)` — insert and commit
-- `update(id, data)` — partial update and commit
-- `delete(id)` — remove and commit
+Every repository extends `BaseRepository` which provides standard async CRUD:
+- `await get_all()` — list all records
+- `await get_by_id(id)` — find by primary key
+- `await create(obj)` — insert, commit, and refresh
+- `await update(id, data)` — partial update, commit, and refresh
+- `await delete(id)` — remove and commit
 
-Add custom query methods as needed:
+Add custom query methods as needed using SQLAlchemy 2.0 `select()`:
 
 ```python
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
 class UserRepository(BaseRepository):
-    def __init__(self, db):
+    def __init__(self, db: AsyncSession):
         super().__init__(db, User)
 
-    def get_by_email(self, email: str):
-        return self.db.query(self.model).filter(self.model.email == email).first()
-
-    def get_all_by_tenant(self, tenant_id: UUID, skip=0, limit=100):
-        return (
-            self.db.query(self.model)
-            .filter(self.model.tenant_id == tenant_id)
-            .offset(skip).limit(limit).all()
+    async def get_by_email(self, email: str):
+        result = await self.db.execute(
+            select(self.model).where(self.model.email == email)
         )
+        return result.scalars().first()
+
+    async def get_all_by_tenant(self, tenant_id: UUID, skip: int = 0, limit: int = 100):
+        result = await self.db.execute(
+            select(self.model)
+            .where(self.model.tenant_id == tenant_id)
+            .offset(skip)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
 ```
 
 **No business logic in repositories.** They only translate method calls into SQL.
+Use `lazy="selectin"` or `selectinload(...)` on relationships accessed after query execution to avoid `MissingGreenlet` errors.
 
 ### 4. Models define the database schema
 
@@ -148,12 +158,12 @@ Key rules:
 Routes inject services using FastAPI's `Depends()`:
 
 ```python
-def get_service(db: Session = Depends(get_db)):
+def get_service(db: AsyncSession = Depends(get_db)):
     return ProductService(db)
 
 @router.get("/")
-def list_all(service: ProductService = Depends(get_service)):
-    return service.get_all()
+async def list_all(service: ProductService = Depends(get_service)):
+    return await service.get_all()
 ```
 
 For auth-protected routes, use dependencies from `app/dependencies.py`:
@@ -178,16 +188,18 @@ To undo, run `hbk remove <resource>` which deletes all files and cleans up impor
 Each resource gets a test file in `tests/` with CRUD test functions:
 
 ```python
-def test_create_product(client, db_session):
+@pytest.mark.asyncio
+async def test_create_product(client, db_session):
     payload = {"name": "Widget"}
-    response = client.post("/products/", json=payload)
+    response = await client.post("/products/", json=payload)
     assert response.status_code == 200
     assert response.json()["name"] == "Widget"
 
-def test_read_products(client, db_session):
-    response = client.get("/products/")
+@pytest.mark.asyncio
+async def test_read_products(client, db_session):
+    response = await client.get("/products/")
     assert response.status_code == 200
     assert isinstance(response.json(), list)
 ```
 
-Tests use fixtures from `tests/conftest.py` for `client` and `db_session`.
+Tests use async fixtures from `tests/conftest.py` for `client` (`httpx.AsyncClient` + `ASGITransport`) and `db_session` (`AsyncSession`).

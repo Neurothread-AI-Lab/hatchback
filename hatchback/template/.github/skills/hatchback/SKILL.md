@@ -128,10 +128,10 @@ Current modules (see `hbk add --list` for the up-to-date list):
 
 ## Database & Migrations
 
-- **Engine**: PostgreSQL via `psycopg2-binary`
-- **ORM**: SQLAlchemy 2 with synchronous sessions
-- **Config**: `app/config/database.py` reads from `.env` (see `.env.example`)
-- **Migrations**: Alembic, configured in `alembic.ini` and `alembic/`
+- **Engine**: PostgreSQL via `asyncpg` (`postgresql+asyncpg://`); `aiosqlite` (`sqlite+aiosqlite://`) for async tests
+- **ORM**: SQLAlchemy 2.x async (`create_async_engine`, `async_sessionmaker(..., expire_on_commit=False)`, `AsyncSession`, 2.0 `select()`)
+- **Config**: `app/config/database.py` and `app/config/settings.py` (`get_database_url` normalizes `postgresql://` / `postgres://` `DATABASE_URL` values or reads `DATABASE_*` vars from `.env`)
+- **Migrations**: Alembic async (`alembic/env.py` uses `async_engine_from_config` and `connection.run_sync`), configured in `alembic.ini` and `alembic/`
 
 After modifying a model, always run:
 ```bash
@@ -156,8 +156,8 @@ hatchback migrate apply
 
 ## Testing
 
-- Framework: `pytest` with `httpx` (`AsyncClient` or `TestClient`)
-- Config: `tests/conftest.py` sets up test DB session and fixtures
+- Framework: `pytest` + `pytest-asyncio` with `httpx.AsyncClient` (`ASGITransport(app=app)`) and `aiosqlite`
+- Config: `tests/conftest.py` sets up an isolated async SQLite engine, `AsyncSession`, and `client` fixtures
 - Run: `hatchback test`
 
 ## Environment Variables

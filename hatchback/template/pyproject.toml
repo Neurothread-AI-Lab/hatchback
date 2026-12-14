@@ -5,14 +5,13 @@ requires-python = ">=3.10"
 dependencies = [
     "fastapi",
     "uvicorn",
-    "sqlalchemy",
+    "sqlalchemy[asyncio]>=2.0.0",
     "alembic",
-    "psycopg2-binary",
+    "asyncpg",
     "python-dotenv",
     "pydantic[email]",
     "cryptography>=48.0.0",
     "passlib[bcrypt]",
-    "sqlalchemy-utils",
     "slowapi",
     "mailersend",
 ]
@@ -20,8 +19,14 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "pytest-asyncio",
+    "aiosqlite",
     "httpx",
 ]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 88

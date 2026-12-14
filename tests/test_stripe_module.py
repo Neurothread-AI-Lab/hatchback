@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 os.environ["SECRET_KEY"] = "stripe-test-secret-key-at-least-32-chars"
@@ -72,11 +73,11 @@ def _sign_stripe_payload(payload: bytes, secret: str, timestamp: int | None = No
     return f"t={ts},v1={sig}"
 
 
-def _seed_user_and_plans(db_session):
+async def _seed_user_and_plans(db_session):
     tenant = Tenant(name="Stripe Org", subdomain="stripe-org", is_active=True)
     db_session.add(tenant)
-    db_session.commit()
-    db_session.refresh(tenant)
+    await db_session.commit()
+    await db_session.refresh(tenant)
 
     user = User(
         username="buyer",
@@ -113,8 +114,8 @@ def _seed_user_and_plans(db_session):
         is_active=False,
     )
     db_session.add_all([sub_plan, onetime_plan, inactive_plan])
-    db_session.commit()
-    db_session.refresh(user)
+    await db_session.commit()
+    await db_session.refresh(user)
 
     token = AuthService(db_session).create_access_token(
         data={
@@ -128,15 +129,16 @@ def _seed_user_and_plans(db_session):
     return tenant, user, {"Authorization": f"Bearer {token}"}
 
 
-def test_webhook_error_responses_are_static_and_never_leak_exceptions(client, monkeypatch):
+@pytest.mark.asyncio
+async def test_webhook_error_responses_are_static_and_never_leak_exceptions(client, monkeypatch):
     # Missing stripe-signature header -> 400 static
-    resp_missing = client.post("/payments/webhook", content=b"{}")
+    resp_missing = await client.post("/payments/webhook", content=b"{}")
     assert resp_missing.status_code == 400
     assert resp_missing.json() == {"detail": "Missing Stripe signature"}
 
     # ValueError -> 400 static "Invalid payload" (no exception detail leaked)
     with patch.object(stripe.Webhook, "construct_event", side_effect=ValueError("secret_json_leak")):
-        resp_val = client.post("/payments/webhook", content=b"bad", headers={"stripe-signature": "sig"})
+        resp_val = await client.post("/payments/webhook", content=b"bad", headers={"stripe-signature": "sig"})
         assert resp_val.status_code == 400
         assert resp_val.json() == {"detail": "Invalid payload"}
         assert "secret_json_leak" not in resp_val.text
@@ -144,14 +146,14 @@ def test_webhook_error_responses_are_static_and_never_leak_exceptions(client, mo
     # SignatureVerificationError -> 400 static "Invalid signature" (no exception detail leaked)
     sig_err = stripe.SignatureVerificationError("secret_sig_leak", "bad")
     with patch.object(stripe.Webhook, "construct_event", side_effect=sig_err):
-        resp_sig = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "bad"})
+        resp_sig = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "bad"})
         assert resp_sig.status_code == 400
         assert resp_sig.json() == {"detail": "Invalid signature"}
         assert "secret_sig_leak" not in resp_sig.text
 
     # Unexpected error -> 500 static (no exception detail leaked)
     with patch.object(stripe.Webhook, "construct_event", side_effect=Exception("internal_secret_traceback")):
-        resp_exc = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "bad"})
+        resp_exc = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "bad"})
         assert resp_exc.status_code == 500
         assert resp_exc.json() == {"detail": "Internal webhook processing error"}
         assert "internal_secret_traceback" not in resp_exc.text
@@ -159,19 +161,21 @@ def test_webhook_error_responses_are_static_and_never_leak_exceptions(client, mo
     # Empty or placeholder STRIPE_WEBHOOK_SECRET -> 500 static
     for bad_secret in ("", "   ", "whsec_your_webhook_secret", "WHSEC_YOUR_WEBHOOK_SECRET"):
         monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", bad_secret)
-        resp_cfg = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=abc"})
+        resp_cfg = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=abc"})
         assert resp_cfg.status_code == 500
         assert resp_cfg.json() == {"detail": "Webhook handler misconfigured"}
         assert "STRIPE_WEBHOOK_SECRET" not in resp_cfg.text
 
 
-def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
+@pytest.mark.asyncio
+async def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
     # Ensure we are testing against the real stripe SDK when installed
     assert hasattr(stripe.Webhook, "construct_event")
     secret = "whsec_real_hmac_test_secret_123456"
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", f"  {secret}  ")
 
-    tenant, _, _ = _seed_user_and_plans(db_session)
+    tenant, _, _ = await _seed_user_and_plans(db_session)
+    tenant_id = tenant.id
     event_payload = {
         "id": "evt_real_hmac_1",
         "object": "event",
@@ -184,7 +188,7 @@ def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
                 "amount_total": 2900,
                 "currency": "usd",
                 "customer": "cus_real_hmac_1",
-                "metadata": {"tenant_id": str(tenant.id)},
+                "metadata": {"tenant_id": str(tenant_id)},
             }
         },
     }
@@ -192,12 +196,12 @@ def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
     valid_sig = _sign_stripe_payload(raw_body, secret)
 
     # 1. Missing header -> 400
-    r_missing = client.post("/payments/webhook", content=raw_body)
+    r_missing = await client.post("/payments/webhook", content=raw_body)
     assert r_missing.status_code == 400
     assert r_missing.json() == {"detail": "Missing Stripe signature"}
 
     # 2. Invalid signature -> 400
-    r_bad_sig = client.post(
+    r_bad_sig = await client.post(
         "/payments/webhook",
         content=raw_body,
         headers={"stripe-signature": _sign_stripe_payload(raw_body, "whsec_wrong_secret")},
@@ -207,7 +211,7 @@ def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
 
     # 3. Valid HMAC signature over invalid JSON -> 400 "Invalid payload"
     bad_json_body = b"{not-valid-json"
-    r_bad_json = client.post(
+    r_bad_json = await client.post(
         "/payments/webhook",
         content=bad_json_body,
         headers={"stripe-signature": _sign_stripe_payload(bad_json_body, secret)},
@@ -216,7 +220,7 @@ def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
     assert r_bad_json.json() == {"detail": "Invalid payload"}
 
     # 4. Valid HMAC signature & valid JSON -> 200 and persisted
-    r_ok = client.post(
+    r_ok = await client.post(
         "/payments/webhook",
         content=raw_body,
         headers={"stripe-signature": valid_sig},
@@ -224,15 +228,21 @@ def test_real_hmac_webhook_construct_event(client, db_session, monkeypatch):
     assert r_ok.status_code == 200
     assert r_ok.json() == {"received": True}
 
-    stored = db_session.query(Payment).filter(Payment.stripe_checkout_session_id == "cs_real_hmac_1").first()
+    db_session.expire_all()
+    stored = (
+        await db_session.execute(
+            select(Payment).where(Payment.stripe_checkout_session_id == "cs_real_hmac_1")
+        )
+    ).scalars().first()
     assert stored is not None
-    assert stored.tenant_id == tenant.id
+    assert stored.tenant_id == tenant_id
     assert stored.stripe_payment_intent_id == "pi_real_hmac_1"
     assert stored.status == "succeeded"
 
 
-def test_webhook_returns_500_when_db_persistence_fails(client, db_session):
-    tenant, _, _ = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_webhook_returns_500_when_db_persistence_fails(client, db_session):
+    tenant, _, _ = await _seed_user_and_plans(db_session)
     event = {
         "type": "checkout.session.completed",
         "data": {
@@ -251,13 +261,14 @@ def test_webhook_returns_500_when_db_persistence_fails(client, db_session):
     with patch.object(stripe.Webhook, "construct_event", return_value=event), patch.object(
         PaymentService, "handle_webhook_event", side_effect=RuntimeError("DB write failed")
     ):
-        resp = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
+        resp = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
         assert resp.status_code == 500
         assert "DB write failed" not in resp.text
 
 
-def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, db_session):
-    tenant, _, _ = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, db_session):
+    tenant, _, _ = await _seed_user_and_plans(db_session)
     tenant_id = tenant.id
 
     # Order A: checkout.session.completed -> payment_intent.succeeded
@@ -291,10 +302,15 @@ def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, 
 
     for ev in (checkout_a, pi_a):
         with patch.object(stripe.Webhook, "construct_event", return_value=ev):
-            r = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
+            r = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
             assert r.status_code == 200
 
-    rows_a = db_session.query(Payment).filter(Payment.stripe_payment_intent_id == "pi_order_a").all()
+    db_session.expire_all()
+    rows_a = (
+        await db_session.execute(
+            select(Payment).where(Payment.stripe_payment_intent_id == "pi_order_a")
+        )
+    ).scalars().all()
     assert len(rows_a) == 1
     assert rows_a[0].stripe_checkout_session_id == "cs_order_a"
     assert rows_a[0].status == "succeeded"
@@ -330,10 +346,15 @@ def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, 
 
     for ev in (pi_b, checkout_b):
         with patch.object(stripe.Webhook, "construct_event", return_value=ev):
-            r = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
+            r = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
             assert r.status_code == 200
 
-    rows_b = db_session.query(Payment).filter(Payment.stripe_payment_intent_id == "pi_order_b").all()
+    db_session.expire_all()
+    rows_b = (
+        await db_session.execute(
+            select(Payment).where(Payment.stripe_payment_intent_id == "pi_order_b")
+        )
+    ).scalars().all()
     assert len(rows_b) == 1
     assert rows_b[0].stripe_checkout_session_id == "cs_order_b"
     assert rows_b[0].status == "succeeded"
@@ -341,7 +362,7 @@ def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, 
     # Simulated IntegrityError race during insert -> rollback + re-fetch -> 200 idempotent
     original_create = PaymentRepository.create
 
-    def racing_create(repo_self, obj):
+    async def racing_create(repo_self, obj):
         # Simulate another worker inserting the row first, then hitting UNIQUE violation
         concurrent_row = Payment(
             tenant_id=obj.tenant_id,
@@ -353,7 +374,7 @@ def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, 
             status="pending",
             description="concurrent",
         )
-        original_create(repo_self, concurrent_row)
+        await original_create(repo_self, concurrent_row)
         raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
 
     race_event = {
@@ -373,10 +394,15 @@ def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, 
     with patch.object(stripe.Webhook, "construct_event", return_value=race_event), patch.object(
         PaymentRepository, "create", autospec=True, side_effect=racing_create
     ):
-        r_race = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
+        r_race = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
         assert r_race.status_code == 200
 
-    rows_race = db_session.query(Payment).filter(Payment.stripe_checkout_session_id == "cs_race_1").all()
+    db_session.expire_all()
+    rows_race = (
+        await db_session.execute(
+            select(Payment).where(Payment.stripe_checkout_session_id == "cs_race_1")
+        )
+    ).scalars().all()
     assert len(rows_race) == 1
     assert rows_race[0].status == "succeeded"
 
@@ -394,20 +420,26 @@ def test_webhook_persists_both_event_orders_and_handles_integrity_error(client, 
         },
     }
     with patch.object(stripe.Webhook, "construct_event", return_value=sub_event):
-        r_sub = client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
+        r_sub = await client.post("/payments/webhook", content=b"{}", headers={"stripe-signature": "valid"})
         assert r_sub.status_code == 200
 
-    sub_row = db_session.query(Subscription).filter(Subscription.stripe_subscription_id == "sub_test_1").first()
+    db_session.expire_all()
+    sub_row = (
+        await db_session.execute(
+            select(Subscription).where(Subscription.stripe_subscription_id == "sub_test_1")
+        )
+    ).scalars().first()
     assert sub_row is not None
     assert sub_row.tenant_id == tenant_id
     assert sub_row.status == "active"
 
 
-def test_checkout_rejects_unknown_and_inactive_price_id(client, db_session):
-    _, _, headers = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_checkout_rejects_unknown_and_inactive_price_id(client, db_session):
+    _, _, headers = await _seed_user_and_plans(db_session)
 
     for bad_price in ("price_unknown_attacker", "price_legacy_inactive"):
-        resp = client.post(
+        resp = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": bad_price,
@@ -420,11 +452,12 @@ def test_checkout_rejects_unknown_and_inactive_price_id(client, db_session):
         assert bad_price not in resp.text
 
 
-def test_checkout_rejects_disallowed_or_mismatched_mode(client, db_session):
-    _, _, headers = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_checkout_rejects_disallowed_or_mismatched_mode(client, db_session):
+    _, _, headers = await _seed_user_and_plans(db_session)
 
     # Disallowed arbitrary mode
-    resp_setup = client.post(
+    resp_setup = await client.post(
         "/payments/checkout-session",
         json={
             "price_id": "price_pro_monthly",
@@ -437,7 +470,7 @@ def test_checkout_rejects_disallowed_or_mismatched_mode(client, db_session):
     assert resp_setup.status_code == 400
 
     # Recurring plan cannot be checked out with mode="payment"
-    resp_mismatch_sub = client.post(
+    resp_mismatch_sub = await client.post(
         "/payments/checkout-session",
         json={
             "price_id": "price_pro_monthly",
@@ -450,7 +483,7 @@ def test_checkout_rejects_disallowed_or_mismatched_mode(client, db_session):
     assert resp_mismatch_sub.status_code == 400
 
     # One-time plan cannot be checked out with mode="subscription"
-    resp_mismatch_once = client.post(
+    resp_mismatch_once = await client.post(
         "/payments/checkout-session",
         json={
             "price_id": "price_credits_once",
@@ -463,8 +496,9 @@ def test_checkout_rejects_disallowed_or_mismatched_mode(client, db_session):
     assert resp_mismatch_once.status_code == 400
 
 
-def test_checkout_rejects_off_allowlist_and_control_char_redirect_urls(client, db_session):
-    _, _, headers = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_checkout_rejects_off_allowlist_and_control_char_redirect_urls(client, db_session):
+    _, _, headers = await _seed_user_and_plans(db_session)
 
     bad_urls = [
         "https://evil.com/steal",
@@ -505,7 +539,7 @@ def test_checkout_rejects_off_allowlist_and_control_char_redirect_urls(client, d
         with pytest.raises(ValueError):
             _validate_redirect_url(bad_url, "success_url", {"https://app.example.com"})
 
-        r1 = client.post(
+        r1 = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": "price_pro_monthly",
@@ -516,7 +550,7 @@ def test_checkout_rejects_off_allowlist_and_control_char_redirect_urls(client, d
         )
         assert r1.status_code == 400, f"Expected 400 for success_url={bad_url!r}"
 
-        r2 = client.post(
+        r2 = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": "price_pro_monthly",
@@ -528,12 +562,13 @@ def test_checkout_rejects_off_allowlist_and_control_char_redirect_urls(client, d
         assert r2.status_code == 400, f"Expected 400 for cancel_url={bad_url!r}"
 
 
-def test_checkout_invalid_redirect_config_returns_500_without_leaking_env_name(client, db_session, monkeypatch):
-    _, _, headers = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_checkout_invalid_redirect_config_returns_500_without_leaking_env_name(client, db_session, monkeypatch):
+    _, _, headers = await _seed_user_and_plans(db_session)
 
     for bad_cfg in ("*", "https://app.example.com,*", "not-a-valid-origin"):
         monkeypatch.setenv("STRIPE_ALLOWED_REDIRECT_ORIGINS", bad_cfg)
-        resp = client.post(
+        resp = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": "price_pro_monthly",
@@ -547,13 +582,14 @@ def test_checkout_invalid_redirect_config_returns_500_without_leaking_env_name(c
         assert "STRIPE_ALLOWED_REDIRECT_ORIGINS" not in resp.text
 
 
-def test_explicit_allowed_redirect_origins_supersedes_frontend_url(client, db_session, monkeypatch):
-    _, _, headers = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_explicit_allowed_redirect_origins_supersedes_frontend_url(client, db_session, monkeypatch):
+    _, _, headers = await _seed_user_and_plans(db_session)
     monkeypatch.setenv("FRONTEND_URL", "http://localhost:3000")
     monkeypatch.setenv("STRIPE_ALLOWED_REDIRECT_ORIGINS", "https://prod.example.com")
 
     # FRONTEND_URL origin must NOT be accepted when STRIPE_ALLOWED_REDIRECT_ORIGINS is explicitly set
-    r_old = client.post(
+    r_old = await client.post(
         "/payments/checkout-session",
         json={
             "price_id": "price_pro_monthly",
@@ -566,7 +602,7 @@ def test_explicit_allowed_redirect_origins_supersedes_frontend_url(client, db_se
 
     fake_session = SimpleNamespace(id="cs_prod_1", url="https://checkout.stripe.com/pay/cs_prod_1")
     with patch.object(stripe.checkout.Session, "create", return_value=fake_session):
-        r_ok = client.post(
+        r_ok = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": "price_pro_monthly",
@@ -578,13 +614,14 @@ def test_explicit_allowed_redirect_origins_supersedes_frontend_url(client, db_se
         assert r_ok.status_code == 200
 
 
-def test_checkout_propagates_metadata_for_subscription_and_one_time_payment(client, db_session):
-    tenant, user, headers = _seed_user_and_plans(db_session)
+@pytest.mark.asyncio
+async def test_checkout_propagates_metadata_for_subscription_and_one_time_payment(client, db_session):
+    tenant, user, headers = await _seed_user_and_plans(db_session)
     expected_metadata = {"tenant_id": str(tenant.id), "user_id": str(user.id)}
 
     fake_sub_session = SimpleNamespace(id="cs_created_sub", url="https://checkout.stripe.com/pay/cs_created_sub")
     with patch.object(stripe.checkout.Session, "create", return_value=fake_sub_session) as mock_create:
-        resp = client.post(
+        resp = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": "price_pro_monthly",
@@ -604,7 +641,7 @@ def test_checkout_propagates_metadata_for_subscription_and_one_time_payment(clie
 
     fake_pay_session = SimpleNamespace(id="cs_created_pay", url="https://checkout.stripe.com/pay/cs_created_pay")
     with patch.object(stripe.checkout.Session, "create", return_value=fake_pay_session) as mock_create:
-        resp = client.post(
+        resp = await client.post(
             "/payments/checkout-session",
             json={
                 "price_id": "price_credits_once",
@@ -637,6 +674,7 @@ def test_stripe_module_security_and_webhooks(tmp_path):
     test_file.write_text(STRIPE_TEST_SOURCE, encoding="utf-8")
 
     env = os.environ.copy()
+    env["APP_ENV"] = "test"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["SECRET_KEY"] = "stripe-test-secret-key-at-least-32-chars"
 

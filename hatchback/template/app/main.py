@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from app.config.database import engine
 from app.config.limiter import limiter
 from app.config.settings import get_cors_origins
 from app.routes import routers
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI):
     yield
     # Shutdown
     logger.info("Shutting down application...")
+    await engine.dispose()
 
 
 app = FastAPI(

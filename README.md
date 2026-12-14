@@ -6,7 +6,7 @@ Hatchback is a powerful CLI tool designed to bootstrap and manage production-rea
 
 ## ✨ Features
 
-- **🚀 Production Ready**: SQLAlchemy 2.0, Pydantic v2, and Alembic pre-configured.
+- **🚀 Production Ready**: Async SQLAlchemy 2.0 (`asyncpg`), Pydantic v2, and async Alembic pre-configured.
 - **🛡️ Secure by Default**: Post-quantum hybrid (`EdDSA+ML-DSA-65`) token auth, rate limiting (SlowAPI), fail-fast key configuration, and non-root Docker containers.
 - **⚡ Blazing Fast**: Optional `uv` support for lightning-fast dependency management.
 - **🏗️ Clean Architecture**: Service-Repository pattern for maintainable code.
@@ -285,6 +285,18 @@ my_project/
 | `hbk inspect --url <db_url>`   | Inspect existing DB and generate models                                          |
 | `hbk upgrade`                  | Sync latest skills and infra files                                               |
 | `hbk test`                     | Run the test suite                                                               |
+
+## 🔄 Migrating an existing generated project to async
+
+Projects generated with Hatchback now use **SQLAlchemy 2.x async** (`create_async_engine`, `async_sessionmaker`, `AsyncSession`, `asyncpg`, and `aiosqlite` for tests). If you are upgrading an existing generated project, note these breaking changes:
+
+- **Dependencies & Drivers**: Replace `psycopg2-binary` and `sqlalchemy-utils` with `sqlalchemy[asyncio]>=2.0.0`, `asyncpg`, `aiosqlite`, and `pytest-asyncio`.
+- **Database URL Scheme**: Async connections use `postgresql+asyncpg://` (or `sqlite+aiosqlite://`). Plain `postgresql://` / `postgres://` `DATABASE_URL` values are normalized automatically in `app/config/settings.py`.
+- **Sessions & Dependencies**: `Session` / `SessionLocal` / sync `get_db()` are replaced by `AsyncSession` / `AsyncSessionLocal` (with `expire_on_commit=False`) / `async def get_db()`. `app/main.py` disposes `engine` on lifespan shutdown.
+- **Repositories, Services & Routes**: `BaseRepository` and concrete repositories use SQLAlchemy 2.0 `select(...)` + `await session.execute(...)` / `await session.commit()` / `await session.refresh(...)` / `await session.delete(...)`. All repository, service, and DB-backed route methods are now `async def` and must be awaited.
+- **Relationship Loading**: Relationships accessed after queries (such as `User.tenant` and `Subscription.plan`) use `lazy="selectin"` / `selectinload(...)` alongside `expire_on_commit=False` to prevent `MissingGreenlet` errors.
+- **Alembic & Seed**: `alembic/env.py` runs online migrations via `async_engine_from_config` + `connection.run_sync(...)`, and `seed.py` runs asynchronously via `asyncio.run(seed())`.
+- **Tests**: `tests/conftest.py` uses `pytest-asyncio`, `sqlite+aiosqlite`, and `httpx.AsyncClient` with `ASGITransport(app=app)` instead of synchronous `TestClient`.
 
 ## 🗺️ Roadmap
 

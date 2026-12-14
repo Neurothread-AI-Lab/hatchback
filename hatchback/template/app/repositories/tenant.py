@@ -1,22 +1,37 @@
-from uuid import UUID
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.models.tenant import Tenant
 from app.repositories.base import BaseRepository
 
+
 class TenantRepository(BaseRepository):
-    def __init__(self, db):
+    def __init__(self, db: AsyncSession):
         super().__init__(db, Tenant)
 
-    def get_all(self, skip: int = 0, limit: int = 100, order_by=None, descending=True):
-        return (
-            self.db.query(self.model)
+    async def get_all(
+        self,
+        skip: int = 0,
+        limit: int = 100,
+        order_by=None,
+        descending: bool = True,
+    ):
+        result = await self.db.execute(
+            select(self.model)
             .order_by(self.model.created_at.asc(), self.model.id.asc())
             .offset(skip)
             .limit(limit)
-            .all()
         )
+        return list(result.scalars().all())
 
-    def get_by_subdomain(self, subdomain: str):
-        return self.db.query(self.model).filter(self.model.subdomain == subdomain).first()
+    async def get_by_subdomain(self, subdomain: str):
+        result = await self.db.execute(
+            select(self.model).where(self.model.subdomain == subdomain)
+        )
+        return result.scalars().first()
 
-    def get_by_name(self, name: str):
-        return self.db.query(self.model).filter(self.model.name == name).first()
+    async def get_by_name(self, name: str):
+        result = await self.db.execute(
+            select(self.model).where(self.model.name == name)
+        )
+        return result.scalars().first()

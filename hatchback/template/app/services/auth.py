@@ -18,6 +18,7 @@ from uuid import UUID
 
 import bcrypt
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.security.tokens import (
     DEFAULT_ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -51,7 +52,7 @@ def _reset_token_expire_minutes() -> int:
 
 
 class AuthService:
-    def __init__(self, db, token_manager: Optional[TokenManager] = None):
+    def __init__(self, db: AsyncSession, token_manager: Optional[TokenManager] = None):
         self.user_service = UserService(db)
         self.notification_service = NotificationService()
         self._injected_token_manager = token_manager
@@ -70,14 +71,18 @@ class AuthService:
         except ValueError:
             return False
 
-    def authenticate_user(
+    async def authenticate_user(
         self, username: str, password: str, tenant_id: UUID
     ) -> Optional[Dict[str, Any]]:
         # Look for user within the specific tenant
-        user = self.user_service.get_user_by_username_and_tenant(username, tenant_id)
+        user = await self.user_service.get_user_by_username_and_tenant(
+            username, tenant_id
+        )
         if not user:
             # Check if username is email
-            user = self.user_service.get_user_by_email_and_tenant(username, tenant_id)
+            user = await self.user_service.get_user_by_email_and_tenant(
+                username, tenant_id
+            )
 
         # Timing attack mitigation: always run bcrypt verification even when
         # the user does not exist, using a valid 60-char cost-12 bcrypt hash.
@@ -144,8 +149,8 @@ class AuthService:
         except TokenInvalidError:
             return None
 
-    def forgot_password(self, email: str, tenant_id: UUID):
-        user = self.user_service.get_user_by_email_and_tenant(email, tenant_id)
+    async def forgot_password(self, email: str, tenant_id: UUID):
+        user = await self.user_service.get_user_by_email_and_tenant(email, tenant_id)
         if not user:
             # Return silently to avoid email enumeration
             return
@@ -153,7 +158,7 @@ class AuthService:
         reset_token = self.create_password_reset_token(user.id)
         self.notification_service.send_password_recovery_email(user.email, reset_token)
 
-    def reset_password(self, token: str, new_password: str):
+    async def reset_password(self, token: str, new_password: str):
         payload = self.decode_password_reset_token(token)
         if not payload:
             raise HTTPException(
@@ -172,14 +177,16 @@ class AuthService:
                 status_code=400, detail="error.invalid_or_expired_token"
             ) from exc
 
-        user = self.user_service.get_user_by_id(parsed_user_id)
+        user = await self.user_service.get_user_by_id(parsed_user_id)
         if not user:
             raise HTTPException(status_code=400, detail="error.user_not_found")
 
-        self.user_service.update_user(user, {"password": new_password})
+        await self.user_service.update_user(user, {"password": new_password})
 
-    def change_password(self, user_id: UUID, current_password: str, new_password: str):
-        user = self.user_service.get_user_by_id(user_id)
+    async def change_password(
+        self, user_id: UUID, current_password: str, new_password: str
+    ):
+        user = await self.user_service.get_user_by_id(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="error.user_not_found")
 
@@ -188,4 +195,4 @@ class AuthService:
                 status_code=400, detail="error.invalid_current_password"
             )
 
-        self.user_service.update_user(user, {"password": new_password})
+        await self.user_service.update_user(user, {"password": new_password})
