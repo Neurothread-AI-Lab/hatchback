@@ -728,19 +728,178 @@ def _step_3_upgrade_skills(
     return StepResult(3, "Hatchback upgrade & skills sync", "automated", detail)
 
 
+SQLALCHEMY_PIN = "sqlalchemy>=2.0,<2.1"
+
+_REQ_SQLALCHEMY_RE = re.compile(
+    r"^(\s*)(sqlalchemy(?:\[[^\]]*\])?)(?:(\s*[=<>!~][^#;]*?))?(\s*;[^#]*?)?(\s*#.*)?\s*$",
+    re.IGNORECASE,
+)
+_PYPROJECT_SQLALCHEMY_RE = re.compile(
+    r"""^(\s*)(["'])(sqlalchemy(?:\[[^\]]*\])?)(?:(\s*[=<>!~][^"';]*?))?(\s*;[^"']*?)?\s*(\2\s*,?\s*(?:#.*)?)$""",
+    re.IGNORECASE,
+)
+
+
+def _parse_major_minor(ver: str) -> tuple[int, int, int]:
+    """Return (major, minor, numeric_parts_count) from a PEP 440 version string."""
+    cleaned = ver[:-2] if ver.endswith(".*") else ver
+    parts = [int(p) for p in cleaned.split(".")]
+    major = parts[0]
+    minor = parts[1] if len(parts) > 1 else 0
+    return major, minor, len(parts)
+
+
+def _sqlalchemy_spec_allows_2_1(spec_str: str) -> bool:
+    """Return True only if a SQLAlchemy version specifier is unconstrained or allows >=2.1."""
+    cleaned = spec_str.strip()
+    if not cleaned:
+        return True
+
+    clauses = [c.strip() for c in cleaned.split(",") if c.strip()]
+    if not clauses:
+        return True
+
+    for clause in clauses:
+        match = re.match(r"^([=<>!~]+)\s*([0-9]+(?:\.[0-9]+)*(?:\.\*)?)$", clause)
+        if not match:
+            # Unusual syntax (e.g. direct URL / arbitrary equality): leave untouched.
+            return False
+        op, ver = match.group(1), match.group(2)
+        if op in ("==", "==="):
+            if ver == "2.*":
+                continue
+            return False
+        if op == "~=":
+            maj, min_, nparts = _parse_major_minor(ver)
+            if (maj, min_) >= (2, 1) or (maj, min_) < (2, 0):
+                return False
+            if (maj, min_) == (2, 0) and nparts >= 3:
+                return False
+            continue
+        if op == "<":
+            maj, min_, _ = _parse_major_minor(ver)
+            if (maj, min_) <= (2, 1):
+                return False
+            continue
+        if op == "<=":
+            maj, min_, _ = _parse_major_minor(ver)
+            if (maj, min_) < (2, 1):
+                return False
+            continue
+        if op in (">=", ">"):
+            maj, min_, _ = _parse_major_minor(ver)
+            if (maj, min_) >= (2, 1):
+                return False
+            continue
+        if op == "!=":
+            continue
+        return False
+
+    return True
+
+
+def _text_has_async_dep(text: str) -> bool:
+    """Return True if dependency text declares asyncpg or sqlalchemy[asyncio]."""
+    for raw_line in text.splitlines():
+        clean_line = raw_line.split("#", 1)[0]
+        if re.search(
+            r"(?i)(?:^|[\s\"',])asyncpg(?:\b|\[|[=<>!~])|sqlalchemy\[[^\]]*asyncio[^\]]*\]",
+            clean_line,
+        ):
+            return True
+    return False
+
+
+def _uses_async_sqlalchemy(
+    project_dir: Optional[Path],
+    req_content: str = "",
+    pyproject_content: str = "",
+) -> bool:
+    """Return True if the project uses async SQLAlchemy or asyncpg."""
+    if _text_has_async_dep(req_content) or _text_has_async_dep(pyproject_content):
+        return True
+    if project_dir is None:
+        return False
+
+    req_path = project_dir / "requirements.txt"
+    if not req_content and req_path.is_file():
+        text, _ = _read_text(str(req_path))
+        if _text_has_async_dep(text):
+            return True
+
+    pyproj_path = project_dir / "pyproject.toml"
+    if not pyproject_content and pyproj_path.is_file():
+        text, _ = _read_text(str(pyproj_path))
+        if _text_has_async_dep(text):
+            return True
+
+    db_path = project_dir / "app" / "config" / "database.py"
+    if db_path.is_file():
+        db_text, _ = _read_text(str(db_path))
+        if re.search(r"(?i)create_async_engine|postgresql\+asyncpg", db_text):
+            return True
+
+    return False
+
+
+def _pin_sqlalchemy_in_requirements_line(line: str) -> tuple[str, bool]:
+    """Pin an unconstrained sqlalchemy line in requirements.txt to >=2.0,<2.1."""
+    match = _REQ_SQLALCHEMY_RE.match(line)
+    if not match:
+        return line, False
+    indent, pkg, spec, marker, comment = match.groups()
+    if "asyncio" in pkg.lower():
+        return line, False
+    if not _sqlalchemy_spec_allows_2_1(spec or ""):
+        return line, False
+    extras = pkg[len("sqlalchemy"):]
+    new_line = f"{indent}sqlalchemy{extras}>=2.0,<2.1{marker or ''}{comment or ''}"
+    return new_line, new_line != line
+
+
+def _pin_sqlalchemy_in_pyproject_line(line: str) -> tuple[str, bool]:
+    """Pin an unconstrained sqlalchemy dependency line in pyproject.toml."""
+    match = _PYPROJECT_SQLALCHEMY_RE.match(line)
+    if not match:
+        return line, False
+    indent, quote, pkg, spec, marker, suffix = match.groups()
+    if "asyncio" in pkg.lower():
+        return line, False
+    if not _sqlalchemy_spec_allows_2_1(spec or ""):
+        return line, False
+    extras = pkg[len("sqlalchemy"):]
+    new_line = f"{indent}{quote}sqlalchemy{extras}>=2.0,<2.1{marker or ''}{suffix}"
+    return new_line, new_line != line
+
+
+def has_unpinned_sqlalchemy_in_requirements(project_dir: Path) -> bool:
+    """Return True if project requirements.txt has unconstrained sqlalchemy (and is not async)."""
+    req_path = project_dir / "requirements.txt"
+    if not req_path.is_file():
+        return False
+    content, _ = _read_text(str(req_path))
+    if _uses_async_sqlalchemy(project_dir, req_content=content):
+        return False
+    return any(_pin_sqlalchemy_in_requirements_line(line)[1] for line in content.splitlines())
+
+
 def _update_requirements_txt(
     req_path: Path,
     backup: BackupManager,
     *,
     dry_run: bool,
+    project_dir: Optional[Path] = None,
 ) -> str:
     if not req_path.is_file():
         return "requirements.txt not found"
     content, encoding = _read_text(str(req_path))
+    proj_dir = project_dir if project_dir is not None else req_path.parent
+    is_async = _uses_async_sqlalchemy(proj_dir, req_content=content)
     lines = content.splitlines()
     new_lines: list[str] = []
     replaced = False
     has_crypto = False
+    pinned_sqlalchemy = False
 
     for line in lines:
         stripped = line.strip()
@@ -755,10 +914,18 @@ def _update_requirements_txt(
                 new_lines.append("cryptography>=48.0.0" if stripped == "cryptography" else line)
                 has_crypto = True
         else:
-            new_lines.append(line)
+            if not is_async:
+                rewritten, did_pin = _pin_sqlalchemy_in_requirements_line(line)
+                if did_pin:
+                    pinned_sqlalchemy = True
+                new_lines.append(rewritten)
+            else:
+                new_lines.append(line)
 
+    added_crypto = False
     if not has_crypto:
         new_lines.append("cryptography>=48.0.0")
+        added_crypto = True
 
     updated = "\n".join(new_lines) + ("\n" if new_lines else "")
     if sha256_normalized(updated) == sha256_normalized(content):
@@ -767,8 +934,17 @@ def _update_requirements_txt(
     backup.backup_file(req_path)
     if not dry_run:
         _write_text(str(req_path), updated, encoding)
-        return "replaced python-jose with cryptography>=48.0.0" if replaced else "added cryptography>=48.0.0"
-    return "would replace python-jose with cryptography>=48.0.0" if replaced else "would add cryptography>=48.0.0"
+
+    actions: list[str] = []
+    if replaced:
+        actions.append("replaced python-jose with cryptography>=48.0.0")
+    elif added_crypto or sha256_normalized(updated) != sha256_normalized(content):
+        if not pinned_sqlalchemy:
+            actions.append("added cryptography>=48.0.0")
+    if pinned_sqlalchemy:
+        actions.append(f"pinned {SQLALCHEMY_PIN}")
+    summary = " and ".join(actions) if actions else "updated requirements.txt"
+    return f"would {summary}" if dry_run else summary
 
 
 def _update_pyproject_toml(
@@ -776,6 +952,7 @@ def _update_pyproject_toml(
     backup: BackupManager,
     *,
     dry_run: bool,
+    project_dir: Optional[Path] = None,
 ) -> str:
     if not pyproject_path.is_file():
         return "pyproject.toml not present (skipped)"
@@ -786,37 +963,57 @@ def _update_pyproject_toml(
     if tpl_pyproject.is_file() and cur_hash == sha256_normalized(tpl_pyproject.read_bytes()):
         return "pyproject.toml already up to date"
 
-    if cur_hash in KNOWN_HISTORICAL_TEMPLATE_HASHES.get("pyproject.toml", frozenset()):
+    proj_dir = project_dir if project_dir is not None else pyproject_path.parent
+    content, encoding = _read_text(str(pyproject_path))
+    is_async = _uses_async_sqlalchemy(proj_dir, pyproject_content=content)
+
+    if (
+        not is_async
+        and cur_hash in KNOWN_HISTORICAL_TEMPLATE_HASHES.get("pyproject.toml", frozenset())
+    ):
         backup.backup_file(pyproject_path)
         if not dry_run and tpl_pyproject.is_file():
             shutil.copy2(tpl_pyproject, pyproject_path)
             return "pyproject.toml upgraded from template"
         return "pyproject.toml would be upgraded from template"
 
-    content, encoding = _read_text(str(pyproject_path))
-    if "python-jose" in content.lower():
-        has_crypto = bool(re.search(r'["\']cryptography', content))
-        updated_lines: list[str] = []
-        for line in content.splitlines():
-            if "python-jose" in line.lower():
-                if not has_crypto:
-                    updated_lines.append(
-                        re.sub(
-                            r"python-jose(\[[^\]]*\])?([<>=!~][^\"',\s]*)?",
-                            "cryptography>=48.0.0",
-                            line,
-                            flags=re.IGNORECASE,
-                        )
+    has_crypto = bool(re.search(r'["\']cryptography', content))
+    updated_lines: list[str] = []
+    replaced_jose = False
+    pinned_sqlalchemy = False
+    for line in content.splitlines():
+        if "python-jose" in line.lower():
+            if not has_crypto:
+                updated_lines.append(
+                    re.sub(
+                        r"python-jose(\[[^\]]*\])?([<>=!~][^\"',\s]*)?",
+                        "cryptography>=48.0.0",
+                        line,
+                        flags=re.IGNORECASE,
                     )
-                    has_crypto = True
-            else:
-                updated_lines.append(line)
-        updated = "\n".join(updated_lines) + "\n"
+                )
+                has_crypto = True
+            replaced_jose = True
+        elif not is_async:
+            rewritten, did_pin = _pin_sqlalchemy_in_pyproject_line(line)
+            if did_pin:
+                pinned_sqlalchemy = True
+            updated_lines.append(rewritten)
+        else:
+            updated_lines.append(line)
+
+    updated = "\n".join(updated_lines) + ("\n" if updated_lines else "")
+    if sha256_normalized(updated) != sha256_normalized(content):
         backup.backup_file(pyproject_path)
         if not dry_run:
             _write_text(str(pyproject_path), updated, encoding)
-            return "pyproject.toml replaced python-jose with cryptography>=48.0.0"
-        return "pyproject.toml would replace python-jose with cryptography>=48.0.0"
+        actions: list[str] = []
+        if replaced_jose:
+            actions.append("replaced python-jose with cryptography>=48.0.0")
+        if pinned_sqlalchemy:
+            actions.append(f"pinned {SQLALCHEMY_PIN}")
+        summary = " and ".join(actions) if actions else "updated"
+        return f"pyproject.toml would {summary}" if dry_run else f"pyproject.toml {summary}"
 
     return "pyproject.toml left untouched (custom)"
 
@@ -828,10 +1025,16 @@ def _step_4_dependencies(
 ) -> StepResult:
     console.print("[bold cyan]Step 4/13: Dependencies & ML-DSA-65 Check[/bold cyan]")
     req_msg = _update_requirements_txt(
-        config.project_dir / "requirements.txt", backup, dry_run=config.dry_run
+        config.project_dir / "requirements.txt",
+        backup,
+        dry_run=config.dry_run,
+        project_dir=config.project_dir,
     )
     pyproj_msg = _update_pyproject_toml(
-        config.project_dir / "pyproject.toml", backup, dry_run=config.dry_run
+        config.project_dir / "pyproject.toml",
+        backup,
+        dry_run=config.dry_run,
+        project_dir=config.project_dir,
     )
     console.print(f"  {req_msg}; {pyproj_msg}")
 

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Pinned `sqlalchemy>=2.0,<2.1` in `hatchback/template/requirements.txt`, `hatchback/template/pyproject.toml`, and `setup.py` (`install_requires`, used by `hbk inspect` alongside `sqlacodegen` and `psycopg2-binary`) so fresh installs stay on SQLAlchemy 2.0.x instead of resolving SQLAlchemy 2.1.x (where plain `postgresql://` URLs default to `psycopg` v3 and fail with `ModuleNotFoundError: No module named 'psycopg'` when only `psycopg2-binary` is installed).
+- Updated `hbk migrate-post-quantum` Step 4 (`hatchback/commands/migrate_post_quantum.py`) to automatically pin unconstrained `sqlalchemy` entries in `requirements.txt` and `pyproject.toml` to `sqlalchemy>=2.0,<2.1` (dry-run aware, backed up, idempotent, preserving already-constrained pins and skipping async SQLAlchemy / `asyncpg` projects), and updated `hbk upgrade` (`hatchback/commands/upgrade.py`) to emit a non-destructive one-line warning when `requirements.txt` has an unpinned `sqlalchemy` entry.
+
 ## [0.4.1] - 2026-12-15
 
 ### Added

@@ -13,6 +13,7 @@ setup(
     install_requires=[
         "rich",
         "sqlacodegen",
+        "sqlalchemy>=2.0,<2.1",
         "python-dotenv",
         "psycopg2-binary"
     ],

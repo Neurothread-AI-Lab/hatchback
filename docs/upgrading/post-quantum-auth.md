@@ -80,7 +80,7 @@ hbk migrate-post-quantum --yes --phase a
 | **1. Back up** | Partial | [Back Up First](#back-up-first) | Offers/creates git tag `pre-pq-auth-upgrade` & branch `chore/upgrade-pq-auth`; backs up modified files (`.env` at `0600`) to `.hatchback-backup/`; prints `pg_dump` command (never executes it). |
 | **2. Python `>= 3.10`** | Automated | [Prerequisites](#prerequisites) | Verifies current and project `venv` Python `>= 3.10`; fails fast otherwise. |
 | **3. CLI & Skills sync** | Automated | [Who Needs This Guide](#who-needs-this-guide) | Uses installed `hatchback` templates (re-execing automatically if an interactive `pip install --upgrade hatchback` changes the installed version) and syncs `.github/skills/` (including Stripe skill if present). |
-| **4. Dependencies** | Automated | [Step 1](#step-1-update-dependencies) | Replaces `python-jose[cryptography]` with `cryptography>=48.0.0` in `requirements.txt` & `pyproject.toml`, reinstalls (unless `--skip-install`), and verifies `mldsa` import. |
+| **4. Dependencies** | Automated | [Step 1](#step-1-update-dependencies) | Replaces `python-jose[cryptography]` with `cryptography>=48.0.0` and pins unconstrained `sqlalchemy` to `sqlalchemy>=2.0,<2.1` (for non-async projects) in `requirements.txt` & `pyproject.toml`, reinstalls (unless `--skip-install`), and verifies `mldsa` import. |
 | **5. `app/security/`** | Automated | [Step 4](#step-4-files-to-copy-or-adapt) | Copies `app/security/{__init__,keys,tokens}.py` (prompts or emits `.hatchback-new` if a differing file already exists). |
 | **6. App & Optional files** | Automated / Safe `.hatchback-new` | [Step 4](#step-4-files-to-copy-or-adapt) | Auto-upgrades unmodified historical template files (core + optional Stripe/Docker if present), skips already-migrated files, and writes `<file>.hatchback-new` + `diff -u` instructions for customized files. |
 | **7. Ignore files** | Automated | [Step 8](#step-8-docker-dockerignore-and-gitignore) | Idempotently appends `.env`, `.env.*`, `!.env.example`, `keys/`, `pq_private*.json`, `*.key`, `.hatchback-backup/` to `.gitignore` (and `.dockerignore` if present). |
@@ -170,7 +170,7 @@ requires-python = ">=3.10"
 dependencies = [
     "fastapi",
     "uvicorn",
-    "sqlalchemy",
+    "sqlalchemy>=2.0,<2.1",
     "alembic",
     "psycopg2-binary",
     "python-dotenv",
@@ -211,6 +211,8 @@ python -c "import cryptography; from cryptography.hazmat.primitives.asymmetric i
 ```
 
 Expected output: `cryptography: <48.0.0 or higher>` without any `ImportError`.
+
+> **Note (SQLAlchemy 2.1 / `No module named 'psycopg'`):** If `pip install -r requirements.txt` resolves SQLAlchemy `2.1.x` and your app fails with `ModuleNotFoundError: No module named 'psycopg'`, pin `sqlalchemy>=2.0,<2.1` in `requirements.txt` and `pyproject.toml` (SQLAlchemy 2.1 defaults plain `postgresql://` URLs to `psycopg` v3 instead of `psycopg2-binary`). `hbk migrate-post-quantum` applies this pin automatically for non-async projects.
 
 ---
 
