@@ -130,8 +130,11 @@ Current modules (see `hbk add --list` for the up-to-date list):
 
 - **Engine**: PostgreSQL via `asyncpg` (`postgresql+asyncpg://`); `aiosqlite` (`sqlite+aiosqlite://`) for async tests
 - **ORM**: SQLAlchemy 2.x async (`create_async_engine`, `async_sessionmaker(..., expire_on_commit=False)`, `AsyncSession`, 2.0 `select()`)
-- **Config**: `app/config/database.py` and `app/config/settings.py` (`get_database_url` normalizes `postgresql://` / `postgres://` `DATABASE_URL` values or reads `DATABASE_*` vars from `.env`)
+- **Config**: `app/config/database.py` and `app/config/settings.py` (`get_database_url` normalizes `postgresql://` / `postgres://` `DATABASE_URL` values or reads `DATABASE_*` vars from `.env`; `DATABASE_POOL_SIZE` and `DATABASE_POOL_SIZE_OVERFLOW` tune PostgreSQL pooling)
+- **Startup Check**: `app/main.py:lifespan` runs `check_database_connection()` (`SELECT 1`, skipped when `APP_ENV` is `test`/`testing` or `SKIP_DB_STARTUP_CHECK=1`). `validate_database()` runs during `alembic` migrations to ensure the PostgreSQL database exists.
+- **Inspect CLI**: `hbk inspect` accepts `postgres://`, `postgresql://`, `sqlite://`, and async URLs (`+asyncpg`, `+aiosqlite`) by converting them to a sync driver URL (SQLite works out of the box; PostgreSQL uses installed `psycopg` / `psycopg2` or `pip install "hatchback[inspect]"`).
 - **Migrations**: Alembic async (`alembic/env.py` uses `async_engine_from_config` and `connection.run_sync`), configured in `alembic.ini` and `alembic/`
+- **Seed**: `hbk seed` / `python seed.py` honors `ADMIN_PASSWORD` for the seeded admin user when set (falls back to `seeds.json`).
 
 After modifying a model, always run:
 ```bash
@@ -146,12 +149,12 @@ hatchback migrate apply
 - Fail-closed startup (`app/main.py:lifespan` calls `get_token_manager()`): ephemeral keys are ONLY generated when `APP_ENV` is `development`/`dev`/`local`/`test`/`testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`); unset, `staging`, and `production` fail fast if keys are missing
 - Key generation & rotation: `python -m app.security.keys generate --out-dir keys` (or `--format env`); `PQ_VERIFY_KEYS_PATH` / `PQ_VERIFY_KEYS_B64` (JSON array) supports zero-downtime key rotation dispatched strictly by header `kid`, and `*_PATH` files reload automatically on disk change
 - Token size & transport: `EdDSA+ML-DSA-65` tokens are **~4,991 chars (~5.0 KB)** (`ML-DSA-65` **~4,903 chars**, `HS256` **~480 chars**). Because PQ tokens **exceed RFC 6265's 4,096-byte cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always send them via `Authorization: Bearer <token>` headers—never cookies—and ensure reverse proxies allow >= 8 KB headers
-- Breaking HS256 migration: pre-PR #3 `HS256` tokens lacked `iat`/`iss`/`aud`/`type`; set `AUTH_TOKEN_ALGORITHM=HS256`, strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (default in `HS256` mode) during transition
-- Password hashing via `bcrypt` (symmetric/hash-based, not threatened by Shor's algorithm) with valid cost-12 dummy-hash timing mitigation
+- Breaking HS256 migration: pre-PR #3 `HS256` tokens lacked `iat`/`iss`/`aud`/`type`; set `AUTH_TOKEN_ALGORITHM=HS256`, strong `SECRET_KEY` (>= 32 chars and non-placeholder, enforced in all environments), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (default in `HS256` mode) during transition
+- Password hashing via `bcrypt` (symmetric/hash-based, not threatened by Shor's algorithm) with valid cost-12 dummy-hash timing mitigation, offloaded via `asyncio.to_thread` alongside MailerSend email delivery
 - Multi-tenant: every user belongs to a `Tenant`; tokens include `tenant_id`
 - Auth dependencies in `app/dependencies.py`:
   - `get_current_user` — validates access token (`type="access"`), returns user
-  - `get_current_active_user` — checks user status is "active"
+  - `get_current_active_user` — checks user `status == "active"` (`400 error.inactive_user`) and rejects inactive tenants (`current_user.tenant.is_active` is `False`) with `403 error.inactive_tenant`
   - `RoleChecker(["admin"])` — role-based access control
 
 ## Testing
@@ -168,7 +171,9 @@ See `.env.example` for required vars:
 - `AUTH_TOKEN_ALGORITHM` — `EdDSA+ML-DSA-65` (default), `ML-DSA-65`, or `HS256`
 - `AUTH_TOKEN_LEEWAY_SECONDS` — clock-skew leeway in seconds (default `30`)
 - `PQ_SIGNING_KEY_PATH` / `PQ_PUBLIC_KEY_PATH` / `PQ_VERIFY_KEYS_PATH` (or `*_B64`) — post-quantum keypair and verification keyring (`python -m app.security.keys generate`)
-- `SECRET_KEY` — required ONLY when `AUTH_TOKEN_ALGORITHM=HS256` (>= 32 chars outside dev/test; no insecure default); `AUTH_ACCEPT_LEGACY_HS256_TOKENS` controls pre-PR #3 claim compatibility
+- `SECRET_KEY` — required ONLY when `AUTH_TOKEN_ALGORITHM=HS256` (>= 32 chars and non-placeholder in **all** environments; no insecure default); `AUTH_ACCEPT_LEGACY_HS256_TOKENS` controls pre-PR #3 claim compatibility
+- `DATABASE_POOL_SIZE` / `DATABASE_POOL_SIZE_OVERFLOW` — async PostgreSQL pool size and overflow limits (default `10` each)
+- `SKIP_DB_STARTUP_CHECK` — optional boolean (`1`/`0`) overriding the default startup DB connectivity check behavior (`APP_ENV=test`/`testing` skips by default)
 - `MAILERSEND_API_KEY`, `MAILERSEND_FROM_EMAIL`, `MAILERSEND_FROM_NAME`
 
 ## Docker

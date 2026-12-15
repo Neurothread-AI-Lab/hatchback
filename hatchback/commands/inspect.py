@@ -1,21 +1,71 @@
+import importlib.util
 import os
+import re
+import shutil
 import subprocess
 import sys
-import re
+
 from rich.panel import Panel
-from rich.prompt import Prompt, Confirm
-from ..utils import console, to_pascal_case
-import shutil
+from rich.prompt import Confirm, Prompt
 from sqlalchemy import create_engine, inspect
+
+from ..utils import console, to_pascal_case
 from .make import scaffold_resource
 
-def _to_sync_db_url(url: str) -> str:
-    """Convert async SQLAlchemy driver URLs back to sync equivalents for sqlacodegen/inspect."""
-    if url.startswith("postgresql+asyncpg://"):
-        return "postgresql://" + url[len("postgresql+asyncpg://"):]
-    if url.startswith("sqlite+aiosqlite://"):
-        return "sqlite://" + url[len("sqlite+aiosqlite://"):]
-    return url
+
+class MissingSyncDriverError(RuntimeError):
+    """Raised when inspecting a database without an installed sync DB driver."""
+
+
+def _detect_postgres_sync_driver() -> str | None:
+    """Return an installed synchronous PostgreSQL DBAPI driver name, if any."""
+    for driver in ("psycopg", "psycopg2"):
+        if importlib.util.find_spec(driver) is not None:
+            return driver
+    return None
+
+
+def _to_sync_db_url(url: str, *, check_driver: bool = True) -> str:
+    """Convert async/legacy SQLAlchemy URLs to sync equivalents for sqlacodegen/inspect."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Database URL must be a non-empty string.")
+    cleaned = url.strip()
+    if "://" not in cleaned:
+        return cleaned
+
+    scheme, rest = cleaned.split("://", 1)
+    scheme_lower = scheme.lower()
+
+    if scheme_lower in ("sqlite", "sqlite+aiosqlite", "sqlite+pysqlite"):
+        return f"sqlite://{rest}"
+
+    if (
+        scheme_lower in ("postgres", "postgresql")
+        or scheme_lower.startswith("postgres+")
+        or scheme_lower.startswith("postgresql+")
+    ):
+        if not check_driver:
+            return f"postgresql://{rest}"
+
+        requested_driver = scheme_lower.split("+", 1)[1] if "+" in scheme_lower else None
+        if requested_driver in ("psycopg", "psycopg2") and (
+            importlib.util.find_spec(requested_driver) is not None
+        ):
+            return f"postgresql+{requested_driver}://{rest}"
+
+        detected = _detect_postgres_sync_driver()
+        if detected is not None:
+            return f"postgresql+{detected}://{rest}"
+
+        raise MissingSyncDriverError(
+            "No synchronous PostgreSQL driver is installed in this environment for 'hbk inspect'. "
+            "Install one with:\n"
+            "  pip install psycopg2-binary\n"
+            "  # or: pip install \"psycopg[binary]\"\n"
+            "  # or: pip install \"hatchback[inspect]\""
+        )
+
+    return cleaned
 
 
 def handle_inspect(args):
@@ -35,13 +85,13 @@ def handle_inspect(args):
 
             env_db_url = (os.getenv("DATABASE_URL") or "").strip()
             if env_db_url:
-                default_url = _to_sync_db_url(env_db_url)
+                default_url = _to_sync_db_url(env_db_url, check_driver=False)
             else:
                 db_user = os.getenv("DATABASE_USERNAME", "postgres")
                 db_password = os.getenv("DATABASE_PASSWORD", "postgres")
                 db_host = os.getenv("DATABASE_HOSTNAME", "localhost")
                 db_port = os.getenv("DATABASE_PORT", "5432")
-                db_name = os.getenv("DATABASE_NAME", "app_db") # default in init.py
+                db_name = os.getenv("DATABASE_NAME", "boilerplate_db")
 
                 # Construct default URL for suggestion
                 default_url = f"postgresql://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}"
@@ -50,7 +100,11 @@ def handle_inspect(args):
 
         db_url = Prompt.ask("[bold green]Enter Database URL[/bold green]", default=default_url)
 
-    db_url = _to_sync_db_url(db_url)
+    try:
+        db_url = _to_sync_db_url(db_url, check_driver=True)
+    except (MissingSyncDriverError, ValueError) as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        return
 
     if args.scaffold:
         # Full automatic scaffold mode
@@ -93,15 +147,15 @@ def handle_inspect(args):
                 # sqlacodegen doesn't have --nobase by default in all versions.
                 # using subprocess to run it
                 cmd = [
+                    sys.executable,
+                    "-m",
                     "sqlacodegen",
                     db_url,
-                    "--tables", table,
-                    "--outfile", model_path
+                    "--tables",
+                    table,
+                    "--outfile",
+                    model_path,
                 ]
-                
-                # Fallback mechanism for running sqlacodegen
-                if not shutil.which("sqlacodegen"):
-                    cmd = [sys.executable, "-m", "sqlacodegen", db_url, "--tables", table, "--outfile", model_path]
 
                 try:
                     subprocess.run(cmd, check=True, capture_output=True)
@@ -256,6 +310,21 @@ def handle_inspect(args):
                              # Also Mapped['Old']
                              class_content = class_content.replace(f"Mapped['{probable_old_class}']", f"Mapped['{new_cls_name}']")
 
+                    # Add lazy="selectin" to scalar (non-list) relationships for AsyncSession safety
+                    adjusted_lines = []
+                    for rel_line in class_content.splitlines():
+                        if (
+                            "relationship(" in rel_line
+                            and "lazy=" not in rel_line
+                            and "Mapped[list[" not in rel_line
+                            and "Mapped[List[" not in rel_line
+                            and rel_line.rstrip().endswith(")")
+                        ):
+                            rstripped = rel_line.rstrip()
+                            rel_line = rstripped[:-1] + ', lazy="selectin")'
+                        adjusted_lines.append(rel_line)
+                    class_content = "\n".join(adjusted_lines)
+
                     final_content = "\n".join(final_imports) + "\n\n\n" + class_content + "\n"
                     
                     with open(model_path, 'w') as f:
@@ -265,6 +334,10 @@ def handle_inspect(args):
                      console.print(f"  [yellow]Warning: Could not post-process model file: {e}[/yellow]")
 
             console.print("\n[bold green]✅ Full scaffold complete![/bold green]")
+            console.print(
+                "[dim]Single-object relationships include lazy='selectin' for AsyncSession; "
+                "use selectinload(...) in repository queries when loading collection relationships.[/dim]"
+            )
             console.print("Don't forget to review the generated models and schemas.")
             return
 
@@ -278,35 +351,27 @@ def handle_inspect(args):
     if not output_file:
         output_file = Prompt.ask("[bold green]Enter output file path[/bold green]", default="app/models/imported.py")
 
-    # Check if sqlacodegen is available
-    if not shutil.which("sqlacodegen"):
-        console.print("[yellow]sqlacodegen not found in PATH. Attempting to install or run via python -m...[/yellow]")
-        # In a real scenario, we might want to pip install it or ensure it's in the hatchback env
-        # Since we added it to setup.py, it should be available where hatchback is running.
-    
     console.print(f"[bold green]Running sqlacodegen against {db_url}...[/bold green]")
-    
+
     cmd = [
+        sys.executable,
+        "-m",
         "sqlacodegen",
         db_url,
-        "--outfile", output_file
+        "--outfile",
+        output_file,
     ]
 
     try:
         subprocess.run(cmd, check=True)
         console.print(f"[bold green]✅ Models generated successfully in {output_file}[/bold green]")
-        console.print("[dim]Note: You may need to adjust the generated models to match your project structure (e.g. inheriting from your project's Base).[/dim]")
-
+        console.print(
+            "[dim]Note: Adjust generated models to inherit from `from app.config.database import Base` "
+            "and configure `lazy=\"selectin\"` (or `selectinload(...)` in queries) on relationships accessed under AsyncSession.[/dim]"
+        )
     except subprocess.CalledProcessError as e:
         console.print(f"[bold red]Error running sqlacodegen: {e}[/bold red]")
-    except FileNotFoundError:
-        # Fallback: try running with current python executable
-        try:
-             # This assumes sqlacodegen is installed in the same env as hatchback
-            cmd = [sys.executable, "-m", "sqlacodegen", db_url, "--outfile", output_file]
-            subprocess.run(cmd, check=True)
-            console.print(f"[bold green]✅ Models generated successfully in {output_file}[/bold green]")
-        except Exception as e:
-            console.print("[bold red]Could not find or run sqlacodegen. Please ensure it is installed.[/bold red]")
-            console.print(f"[red]{e}[/red]")
+    except Exception as e:
+        console.print("[bold red]Could not run sqlacodegen. Please ensure it is installed.[/bold red]")
+        console.print(f"[red]{e}[/red]")
 

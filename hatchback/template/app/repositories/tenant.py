@@ -16,12 +16,16 @@ class TenantRepository(BaseRepository):
         order_by=None,
         descending: bool = True,
     ):
-        result = await self.db.execute(
-            select(self.model)
-            .order_by(self.model.created_at.asc(), self.model.id.asc())
-            .offset(skip)
-            .limit(limit)
-        )
+        stmt = select(self.model)
+        if order_by is not None:
+            col = self._resolve_order_by_column(order_by)
+            stmt = stmt.order_by(
+                col.desc() if descending else col.asc(),
+                self.model.id.asc(),
+            )
+        else:
+            stmt = stmt.order_by(self.model.created_at.asc(), self.model.id.asc())
+        result = await self.db.execute(stmt.offset(skip).limit(limit))
         return list(result.scalars().all())
 
     async def get_by_subdomain(self, subdomain: str):

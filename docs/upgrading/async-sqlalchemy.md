@@ -56,7 +56,7 @@ Upgrading to Async SQLAlchemy brings:
 
 ## Prerequisites & Backup
 
-1. **Python 3.10+**: Generated projects require `requires-python = ">=3.10"` in `pyproject.toml` (and the optional Stripe module uses `str | None` PEP 604 union syntax).
+1. **Python 3.10+**: Both the `hatchback` CLI (`python_requires='>=3.10'` in `setup.py`) and generated projects (`requires-python = ">=3.10"` in `pyproject.toml`) require Python 3.10+ (code uses PEP 604 `X | Y` union syntax; CI tests Python 3.11 and 3.12).
 2. **Prior upgrades applied**: If your project predates Hatchback's post-quantum auth + audit-fix releases, complete [`./post-quantum-auth.md`](./post-quantum-auth.md) first.
 3. **Clean working tree & dedicated branch**:
    ```bash
@@ -192,7 +192,7 @@ pip install --upgrade -r requirements.txt
 ```
 
 > [!NOTE]
-> The Hatchback **CLI package** itself (`hatchback` / `hbk`) still declares `psycopg2-binary` in its own `setup.py` because `hbk inspect` runs synchronous SQLAlchemy + `sqlacodegen`. Your **generated project** no longer needs `psycopg2-binary` or `sqlalchemy-utils`.
+> The Hatchback **CLI package** itself (`hatchback` / `hbk`) no longer forces `psycopg2-binary` in its default `install_requires` — it ships as an optional extra (`pip install "hatchback[inspect]"`). `hbk inspect` works with SQLite out of the box and auto-detects an installed sync PostgreSQL driver (`psycopg` or `psycopg2`) when inspecting PostgreSQL URLs. Your **generated project** no longer needs `psycopg2-binary` or `sqlalchemy-utils`.
 
 ---
 
@@ -267,18 +267,19 @@ DATABASE_NAME=boilerplate_db
 # Plain postgresql://, postgres://, and sqlite:// URLs are normalized to async drivers
 # (postgresql+asyncpg:// and sqlite+aiosqlite://) automatically.
 # DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/boilerplate_db
+# Async PostgreSQL connection pool tuning (ignored for SQLite):
+DATABASE_POOL_SIZE=10
+DATABASE_POOL_SIZE_OVERFLOW=10
 ```
 
-Also note that `app/config/database.py` reads optional pool sizing variables (not listed in `.env.example`):
-- `DATABASE_POOL_SIZE` (default `10`)
-- `DATABASE_POOL_SIZE_OVERFLOW` (default `10`)
+`app/config/database.py` reads `DATABASE_POOL_SIZE` (default `10`) and `DATABASE_POOL_SIZE_OVERFLOW` (default `10`) when building the PostgreSQL async engine.
 
 ### 2.3 Docker Compose hostnames (`docker-compose.yml`)
 
 In `docker-compose.yml` (if you installed the Docker module):
-- The `web` service loads `env_file: - .env` and sets `DATABASE_HOSTNAME=${DATABASE_HOSTNAME:-db}` and `DATABASE_NAME=${DATABASE_NAME:-app_db}` in `environment:`.
-- **Important**: Because `DATABASE_URL` takes precedence over `DATABASE_HOSTNAME`, if your `.env` sets `DATABASE_URL=postgresql+asyncpg://...@localhost:5432/...`, the `web` container will try to connect to `localhost` inside the container instead of the `db` service.
-  - Either keep `DATABASE_URL` commented out in `.env` when using `docker-compose` (so `DATABASE_HOSTNAME=db` is used), **or** explicitly override `DATABASE_URL` inside `docker-compose.yml` under `services.web.environment` with host `db`.
+- Both `.env.example`, `settings.py`, `hbk init`, and `docker-compose.yml` now standardize on `boilerplate_db` as the default `DATABASE_NAME` / `POSTGRES_DB`.
+- The `web` service loads `env_file: - .env` and explicitly sets `DATABASE_HOSTNAME=db`, `DATABASE_PORT=5432`, and `DATABASE_URL=postgresql+asyncpg://${DATABASE_USERNAME:-postgres}:${DATABASE_PASSWORD:-postgres}@db:5432/${DATABASE_NAME:-boilerplate_db}` under `environment:`.
+- **Why `DATABASE_URL` is overridden in Compose**: Because `settings.get_database_url()` gives precedence to a non-empty `DATABASE_URL` over `DATABASE_HOSTNAME`, a local `.env` with `DATABASE_URL=postgresql+asyncpg://...@localhost:5432/...` would otherwise make the `web` container try to connect to `localhost` inside the container instead of the `db` service. Overriding `DATABASE_URL` in `services.web.environment` prevents that silently breaking containerized runs.
 
 ---
 
@@ -345,7 +346,7 @@ def get_db():
 import logging
 import os
 from collections.abc import AsyncGenerator
-from typing import Optional
+from typing import Mapping, Optional
 
 from dotenv import load_dotenv
 from sqlalchemy import text
@@ -402,6 +403,46 @@ class Base(DeclarativeBase):
     pass
 
 
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+_TEST_ENV_VALUES = frozenset({"test", "testing"})
+
+
+def should_skip_db_startup_check(
+    environ: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Return True when startup DB connectivity checks should be skipped."""
+    env = os.environ if environ is None else environ
+    override = (env.get("SKIP_DB_STARTUP_CHECK") or "").strip().lower()
+    if override in _TRUTHY_ENV_VALUES:
+        return True
+    if override in _FALSY_ENV_VALUES:
+        return False
+
+    app_env = (
+        env.get("APP_ENV")
+        or env.get("ENVIRONMENT")
+        or env.get("FASTAPI_ENV")
+        or ""
+    ).strip().lower()
+    return app_env in _TEST_ENV_VALUES
+
+
+async def check_database_connection(target_engine=None) -> None:
+    """Verify database connectivity at startup without mutating/creating databases."""
+    eng = target_engine or engine
+    safe_url = eng.url.render_as_string(hide_password=True)
+    try:
+        async with eng.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise RuntimeError(
+            f"Database connectivity check failed ({safe_url}): {exc}. "
+            "Verify DATABASE_URL / DATABASE_* settings and ensure the database is running and reachable."
+        ) from exc
+    logger.info("Database connectivity check succeeded (%s)", safe_url)
+
+
 async def validate_database(database_url: Optional[str] = None) -> None:
     """Ensure target database exists when using PostgreSQL."""
     url = make_url(database_url or SQLALCHEMY_DATABASE_URL)
@@ -443,7 +484,8 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 - **`expire_on_commit=False`**: By default, `commit()` expires all ORM attributes on instances in the session. In async SQLAlchemy, accessing an expired attribute triggers an implicit lazy refresh, which raises `MissingGreenlet`. Setting `expire_on_commit=False` keeps committed column values accessible for FastAPI response serialization and follow-up service calls.
 - **`_build_async_engine()` SQLite handling**: SQLite does not support `pool_size` or `max_overflow` with default pooling; in-memory SQLite requires `StaticPool` + `connect_args={"check_same_thread": False}` so all connections share the same in-memory database.
 - **`pool_pre_ping=True`**: Validates pooled PostgreSQL connections before handing them to a request, preventing stale-connection failures after DB restarts or idle timeouts.
-- **`validate_database()`**: Replaces `sqlalchemy_utils` by connecting to the `postgres` maintenance database with `isolation_level="AUTOCOMMIT"` and `poolclass=NullPool`, and returns early for SQLite. *(Note: on managed PostgreSQL services where the app user cannot connect to the `postgres` database or lacks `CREATEDB`, ensure the database already exists or skip `validate_database()` in `alembic/env.py`.)*
+- **`check_database_connection()` & `should_skip_db_startup_check()`**: Used by `app/main.py` during `lifespan` startup to run a lightweight `SELECT 1` connectivity check (redacting passwords in error output) without attempting `CREATE DATABASE` against production/managed servers. Skipped automatically when `APP_ENV` is `test`/`testing` (or `SKIP_DB_STARTUP_CHECK=1`).
+- **`validate_database()`**: Replaces `sqlalchemy_utils` by connecting to the `postgres` maintenance database with `isolation_level="AUTOCOMMIT"` and `poolclass=NullPool` during `alembic` migrations, and returns early for SQLite. *(Note: on managed PostgreSQL services where the app user cannot connect to the `postgres` database or lacks `CREATEDB`, ensure the database already exists or skip `validate_database()` in `alembic/env.py`.)*
 
 ---
 
@@ -643,6 +685,45 @@ class BaseRepository:
         self.db = db
         self.model = model
 
+    def _resolve_order_by_column(self, order_by):
+        """Resolve and validate an order_by column against the repository model."""
+        valid_columns = self.model.__table__.columns
+        if isinstance(order_by, str):
+            if order_by not in valid_columns:
+                raise ValueError(
+                    f"Invalid order_by column '{order_by}' for {self.model.__name__}. "
+                    f"Allowed columns: {sorted(valid_columns.keys())}."
+                )
+            return getattr(self.model, order_by)
+
+        col_key = getattr(order_by, "key", None)
+        col_table = getattr(order_by, "table", None)
+        if col_table is None and hasattr(order_by, "property"):
+            prop_cols = getattr(order_by.property, "columns", None)
+            if prop_cols:
+                col_table = getattr(prop_cols[0], "table", None)
+        if col_key in valid_columns and col_table is self.model.__table__:
+            return order_by
+
+        raise ValueError(
+            f"Invalid order_by column {order_by!r} for {self.model.__name__}. "
+            f"Allowed columns: {sorted(valid_columns.keys())}."
+        )
+
+    def _apply_ordering(
+        self,
+        stmt,
+        order_by=None,
+        descending: bool = True,
+        default_order=None,
+    ):
+        if order_by is not None:
+            col = self._resolve_order_by_column(order_by)
+            return stmt.order_by(col.desc() if descending else col.asc())
+        if default_order is not None:
+            return stmt.order_by(*default_order)
+        return stmt
+
     async def get_all(
         self,
         skip: int = 0,
@@ -651,9 +732,7 @@ class BaseRepository:
         descending: bool = True,
     ):
         stmt = select(self.model)
-        if order_by is not None:
-            col = getattr(self.model, order_by) if isinstance(order_by, str) else order_by
-            stmt = stmt.order_by(col.desc() if descending else col.asc())
+        stmt = self._apply_ordering(stmt, order_by=order_by, descending=descending)
         stmt = stmt.offset(skip).limit(limit)
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
@@ -702,8 +781,8 @@ class BaseRepository:
         return False
 ```
 
-Notice two improvements in `BaseRepository`:
-- `get_all` now implements `skip`, `limit`, `order_by`, and `descending` (consistent with `service.tpl`).
+Notice three improvements in `BaseRepository`:
+- `get_all` now implements `skip`, `limit`, `order_by`, and `descending` (consistent with `service.tpl`), validating `order_by` against `self.model.__table__.columns` (`_resolve_order_by_column`) so arbitrary attributes or foreign columns raise `ValueError`.
 - `create` now accepts either a model instance or a `dict` (making `self.repo.create(data)` in scaffolded services work cleanly).
 - Note that `BaseRepository` commits immediately per operation and does not catch/rollback exceptions automatically; callers handling integrity errors (like `PaymentService`) must call `await self.db.rollback()` explicitly.
 
@@ -755,12 +834,16 @@ class TenantRepository(BaseRepository):
         order_by=None,
         descending: bool = True,
     ):
-        result = await self.db.execute(
-            select(self.model)
-            .order_by(self.model.created_at.asc(), self.model.id.asc())
-            .offset(skip)
-            .limit(limit)
-        )
+        stmt = select(self.model)
+        if order_by is not None:
+            col = self._resolve_order_by_column(order_by)
+            stmt = stmt.order_by(
+                col.desc() if descending else col.asc(),
+                self.model.id.asc(),
+            )
+        else:
+            stmt = stmt.order_by(self.model.created_at.asc(), self.model.id.asc())
+        result = await self.db.execute(stmt.offset(skip).limit(limit))
         return list(result.scalars().all())
 
     async def get_by_subdomain(self, subdomain: str):
@@ -776,7 +859,7 @@ class TenantRepository(BaseRepository):
         return result.scalars().first()
 ```
 
-*(Note: `TenantRepository.get_all` accepts `order_by` and `descending` for signature compatibility with `BaseRepository`, while continuing to order deterministically by `created_at.asc(), id.asc()`.)*
+*(Note: `TenantRepository.get_all` honors validated `order_by` and `descending` with an `id.asc()` tie-breaker, defaulting to `(created_at.asc(), id.asc())` when `order_by` is omitted.)*
 
 ### 6.3 `app/repositories/user.py`
 
@@ -908,14 +991,16 @@ class UserRepository(BaseRepository):
         return result.scalars().first()
 
     async def get_all_by_tenant(
-        self, tenant_id: UUID, skip: int = 0, limit: int = 100
+        self,
+        tenant_id: UUID,
+        skip: int = 0,
+        limit: int = 100,
+        order_by=None,
+        descending: bool = True,
     ):
-        result = await self.db.execute(
-            select(self.model)
-            .where(self.model.tenant_id == tenant_id)
-            .offset(skip)
-            .limit(limit)
-        )
+        stmt = select(self.model).where(self.model.tenant_id == tenant_id)
+        stmt = self._apply_ordering(stmt, order_by=order_by, descending=descending)
+        result = await self.db.execute(stmt.offset(skip).limit(limit))
         return list(result.scalars().all())
 ```
 
@@ -989,11 +1074,18 @@ class TenantService:
 
 ### 7.2 `app/services/user.py`
 
-Update `Session` to `AsyncSession`, make all methods (`get_user_by_id`, `get_user_by_id_and_tenant`, `get_user_by_username_and_tenant`, `get_user_by_email_and_tenant`, `get_users_by_tenant`, `create_user`, `update_user`) `async def`, and `await` every `self.repo.*(...)` call:
+Update `Session` to `AsyncSession`, make all methods (`get_user_by_id`, `get_user_by_id_and_tenant`, `get_user_by_username_and_tenant`, `get_user_by_email_and_tenant`, `get_users_by_tenant`, `create_user`, `update_user`) `async def`, `await` every `self.repo.*(...)` call, and offload CPU-bound `bcrypt.hashpw` via `asyncio.to_thread`:
 
 ```python
-from sqlalchemy.ext.asyncio import AsyncSession
+import asyncio
 ...
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+def _hash_password_sync(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
 class UserService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -1030,28 +1122,36 @@ class UserService:
             username, email, tenant.id
         )
         ...
+        hashed = await asyncio.to_thread(_hash_password_sync, password)
+        ...
         return await self.repo.create(new_user)
 
     async def update_user(self, user: User, update_data: dict):
+        if "password" in update_data and update_data["password"]:
+            hashed = await asyncio.to_thread(
+                _hash_password_sync, update_data["password"]
+            )
+            update_data["hashed_password"] = hashed
+            del update_data["password"]
         ...
         return await self.repo.update(user.id, update_data)
 ```
 
 ### 7.3 `app/services/auth.py`
 
-Only DB-backed methods become `async def`; pure in-memory token/password methods stay synchronous:
+Pure in-memory token/password helpers stay synchronous, while DB-backed and blocking-work methods become `async def` and offload `bcrypt.checkpw` and MailerSend delivery via `asyncio.to_thread`:
 
 - **Stay synchronous (`def`, do NOT `await`):**
-  - `verify_password(self, plain_password: str, hashed_password: str) -> bool`
+  - `verify_password(self, plain_password: str, hashed_password: str) -> bool` *(called via `await asyncio.to_thread(self.verify_password, ...)` inside async methods)*
   - `create_access_token(self, data: dict, expires_delta: Optional[timedelta] = None) -> str`
   - `create_password_reset_token(self, user_id: UUID, expires_delta: Optional[timedelta] = None) -> str`
   - `decode_access_token(self, token: str) -> Optional[dict]`
   - `decode_password_reset_token(self, token: str) -> Optional[dict]`
 - **Become `async def`:**
-  - `authenticate_user(self, username: str, password: str, tenant_id: UUID)` — `await self.user_service.get_user_by_username_and_tenant(...)` and `await self.user_service.get_user_by_email_and_tenant(...)`
-  - `forgot_password(self, email: str, tenant_id: UUID)` — `await self.user_service.get_user_by_email_and_tenant(...)`
+  - `authenticate_user(self, username: str, password: str, tenant_id: UUID)` — `await self.user_service.get_user_by_username_and_tenant(...)`, `await self.user_service.get_user_by_email_and_tenant(...)`, and `await asyncio.to_thread(self.verify_password, ...)` (including the `DUMMY_BCRYPT_HASH` timing-mitigation path)
+  - `forgot_password(self, email: str, tenant_id: UUID)` — `await self.user_service.get_user_by_email_and_tenant(...)` and `await asyncio.to_thread(self.notification_service.send_password_recovery_email, user.email, reset_token)`
   - `reset_password(self, token: str, new_password: str)` — `await self.user_service.get_user_by_id(...)` and `await self.user_service.update_user(...)`
-  - `change_password(self, user_id: UUID, current_password: str, new_password: str)` — `await self.user_service.get_user_by_id(...)` and `await self.user_service.update_user(...)`
+  - `change_password(self, user_id: UUID, current_password: str, new_password: str)` — `await self.user_service.get_user_by_id(...)`, `await asyncio.to_thread(self.verify_password, ...)`, and `await self.user_service.update_user(...)`
 
 Also update `__init__`:
 ```python
@@ -1061,8 +1161,7 @@ class AuthService:
     def __init__(self, db: AsyncSession, token_manager: Optional[TokenManager] = None):
 ```
 
-> [!NOTE]
-> In Hatchback's template, `bcrypt.hashpw` / `bcrypt.checkpw` (in `UserService` / `AuthService`) and `NotificationService.send_password_recovery_email` (MailerSend HTTP client, called synchronously inside `AuthService.forgot_password`) remain synchronous calls inside `async def` methods. For high-concurrency production traffic, consider offloading CPU-bound `bcrypt` or blocking HTTP calls with `await asyncio.to_thread(...)`.
+*(Note: `app/services/notification.py` also provides `send_email_async(...)` and `send_password_recovery_email_async(...)` wrappers using `asyncio.to_thread` for direct async callers.)*
 
 ---
 
@@ -1103,7 +1202,7 @@ Add `from uuid import UUID` and update handlers:
 
 ## Step 9 — Update Application Lifespan (`app/main.py`)
 
-Dispose the async engine cleanly on shutdown so pooled connections close gracefully.
+Verify database connectivity at startup (failing fast with a clear, password-redacted error when unreachable in non-test environments) and dispose the async engine cleanly on shutdown so pooled connections close gracefully.
 
 **Before (`app/main.py`):**
 ```python
@@ -1123,7 +1222,11 @@ async def lifespan(app: FastAPI):
 
 **After (`app/main.py`):**
 ```python
-from app.config.database import engine
+from app.config.database import (
+    check_database_connection,
+    engine,
+    should_skip_db_startup_check,
+)
 from app.config.limiter import limiter
 from app.config.settings import get_cors_origins
 ...
@@ -1133,20 +1236,15 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting up application...")
     get_token_manager()
+    if not should_skip_db_startup_check():
+        await check_database_connection(engine)
     yield
     # Shutdown
     logger.info("Shutting down application...")
     await engine.dispose()
 ```
 
-Note that `app/main.py` does **not** call `validate_database()` during startup (`validate_database()` is invoked by `alembic/env.py` during migrations). If you want fail-fast DB connectivity verification at startup, you can optionally run a `SELECT 1` ping inside `lifespan` before `yield`:
-
-```python
-from sqlalchemy import text
-# Inside lifespan startup:
-async with engine.connect() as conn:
-    await conn.execute(text("SELECT 1"))
-```
+Note that `app/main.py` runs `check_database_connection(engine)` (`SELECT 1`) rather than `validate_database()` during startup so production/managed PostgreSQL deployments are never surprised by implicit `CREATE DATABASE` attempts (`validate_database()` stays in `alembic/env.py` for migrations). The startup check is automatically skipped when `APP_ENV` is `test`/`testing` (or `SKIP_DB_STARTUP_CHECK=1`).
 
 ---
 
@@ -1202,24 +1300,26 @@ class PlanRepository(BaseRepository):
         )
         return result.scalars().first()
 
-    async def get_active(self):
-        result = await self.db.execute(
-            select(self.model).where(self.model.is_active.is_(True))
-        )
+    async def get_active(self, order_by=None, descending: bool = True):
+        stmt = select(self.model).where(self.model.is_active.is_(True))
+        stmt = self._apply_ordering(stmt, order_by=order_by, descending=descending)
+        result = await self.db.execute(stmt)
         return list(result.scalars().all())
 ```
 
 Apply the same pattern to:
-- `app/repositories/payment.py`: `get_by_stripe_payment_intent_id`, `get_by_stripe_checkout_session_id`, and `get_by_tenant` become `async def` using `select(self.model).where(...)` (keeping `.order_by(self.model.created_at.desc())` in `get_by_tenant`).
-- `app/repositories/subscription.py`: `get_by_stripe_subscription_id`, `get_by_tenant`, and `get_active_for_tenant` become `async def` using `select(self.model).where(...)`.
+- `app/repositories/payment.py`: `get_by_stripe_payment_intent_id`, `get_by_stripe_checkout_session_id`, and `get_by_tenant` become `async def` using `select(self.model).where(...)` (with `get_by_tenant` supporting validated `order_by`/`descending` and defaulting to `self.model.created_at.desc()`).
+- `app/repositories/subscription.py`: `get_by_stripe_subscription_id`, `get_by_tenant` (supporting validated `order_by`/`descending`), and `get_active_for_tenant` become `async def` using `select(self.model).where(...)`.
 
-### 10.3 `app/services/payment.py` — Webhook Idempotency & `IntegrityError` Rollback
+### 10.3 `app/services/payment.py` — Webhook Idempotency, Threadpool Offloading & `IntegrityError` Rollback
 
 In `PaymentService`:
 - Update `from sqlalchemy.orm import Session` → `from sqlalchemy.ext.asyncio import AsyncSession` and `__init__(self, db: AsyncSession)`.
-- Convert DB-backed methods to `async def`:
-  - `async def create_checkout_session(...)`: `plan = await self.plan_repo.get_by_stripe_price_id(price_id)` *(note: `stripe.checkout.Session.create(**create_kwargs)` remains a synchronous Stripe SDK call)*.
-  - `create_customer` and `construct_webhook_event` remain synchronous `def`.
+- Add service read methods (`list_active_plans`, `get_tenant_subscriptions`, `get_tenant_payments`) so routes never instantiate repositories directly.
+- Convert DB-backed and Stripe SDK methods to `async def`, offloading blocking Stripe SDK calls via `asyncio.to_thread`:
+  - `async def create_checkout_session(...)`: `plan = await self.plan_repo.get_by_stripe_price_id(price_id)` and `await asyncio.to_thread(stripe.checkout.Session.create, **create_kwargs)`.
+  - `async def create_customer(...)`: `await asyncio.to_thread(stripe.Customer.create, ...)`.
+  - `async def construct_webhook_event(...)`: validates secret and runs `await asyncio.to_thread(stripe.Webhook.construct_event, ...)`.
   - `async def handle_webhook_event(...)`: `await` `self._record_checkout_session(data)`, `self._record_payment_intent(data)`, and `self._record_subscription(data)`.
   - Convert `_record_checkout_session`, `_record_payment_intent`, `_record_subscription`, `_apply_checkout_session_update`, `_apply_payment_intent_update`, and `_apply_subscription_update` to `async def`.
 - **Critical async pattern**: Every `commit()` / `create()` inside `try ... except IntegrityError:` must `await` both the operation and the rollback before re-querying:
@@ -1257,9 +1357,10 @@ except IntegrityError:
 
 **Before → After changes:**
 - `from sqlalchemy.orm import Session` → `from sqlalchemy.ext.asyncio import AsyncSession`
+- Remove direct repository imports (`PlanRepository`, `SubscriptionRepository`, `PaymentRepository`); inject `payment_service: PaymentService = Depends(get_payment_service)` instead.
 - `def get_payment_service(db: AsyncSession = Depends(get_db)) -> PaymentService:`
-- `list_plans`, `my_subscriptions`, `my_payments`, `create_checkout_session`: `def` → `async def`, `db: AsyncSession = Depends(get_db)`, and `await` the repository/service calls.
-- In `stripe_webhook` (already `async def`):
+- `list_plans`, `my_subscriptions`, `my_payments`, `create_checkout_session`: `def` → `async def`, and `await` `payment_service.list_active_plans()`, `payment_service.get_tenant_subscriptions(current_user.tenant_id)`, `payment_service.get_tenant_payments(current_user.tenant_id)`, and `payment_service.create_checkout_session(...)`.
+- In `stripe_webhook` (already `async def`): `event = await payment_service.construct_webhook_event(payload, stripe_signature)`, and wrap `handle_webhook_event(event)`:
   ```python
   try:
       await payment_service.handle_webhook_event(event)
@@ -1437,7 +1538,7 @@ Notes:
 
 ## Step 12 — Migrate `seed.py`
 
-Convert `seed.py` to an async entrypoint using `AsyncSessionLocal`, `select(...)`, `await db.commit()`, `await db.rollback()`, `await engine.dispose()`, and `asyncio.run(seed())`.
+Convert `seed.py` to an async entrypoint using `AsyncSessionLocal`, `select(...)`, `await db.commit()`, `await db.rollback()`, `await engine.dispose()`, `asyncio.to_thread` for bcrypt hashing, `ADMIN_PASSWORD` override support for the seeded admin user, and `asyncio.run(seed())`.
 
 **Before (`seed.py`):**
 ```python
@@ -1494,6 +1595,7 @@ import asyncio
 import json
 import os
 import sys
+from typing import Optional
 
 import bcrypt
 from sqlalchemy import select
@@ -1506,18 +1608,31 @@ from app.models.tenant import Tenant
 from app.models.user import User
 
 
-async def seed() -> None:
+def _hash_password_sync(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+async def seed(
+    seeds_path: Optional[str] = None,
+    session_factory=None,
+    dispose_engine: bool = True,
+) -> None:
+    resolved_session_factory = session_factory or AsyncSessionLocal
+    admin_password_override = os.getenv("ADMIN_PASSWORD") or None
+
     try:
-        async with AsyncSessionLocal() as db:
+        async with resolved_session_factory() as db:
             try:
                 print("Seeding database...")
 
-                seeds_path = os.path.join(os.getcwd(), "seeds.json")
-                if not os.path.exists(seeds_path):
-                    print(f"Seeds file not found at {seeds_path}. Skipping seeding.")
+                target_seeds_path = seeds_path or os.path.join(os.getcwd(), "seeds.json")
+                if not os.path.exists(target_seeds_path):
+                    print(
+                        f"Seeds file not found at {target_seeds_path}. Skipping seeding."
+                    )
                     return
 
-                with open(seeds_path, "r") as f:
+                with open(target_seeds_path, "r") as f:
                     seeds_data = json.load(f)
 
                 # 1. Seed Tenants
@@ -1534,7 +1649,11 @@ async def seed() -> None:
                         await db.refresh(tenant)
 
                 # 2. Seed Users
-                for user_data in seeds_data.get("users", []):
+                users_data = seeds_data.get("users", [])
+                has_super_admin = any(
+                    u.get("role") == "super_admin" for u in users_data
+                )
+                for user_data in users_data:
                     user_payload = dict(user_data)
                     tenant_name = user_payload.pop("tenant", None)
                     if not tenant_name:
@@ -1563,10 +1682,27 @@ async def seed() -> None:
                     if not user:
                         print(f"Creating user: {user_payload['username']}")
 
-                        password = user_payload.pop("password")
-                        hashed_password = bcrypt.hashpw(
-                            password.encode("utf-8"), bcrypt.gensalt()
-                        ).decode("utf-8")
+                        is_admin_seed = (
+                            user_payload.get("role") == "super_admin"
+                            if has_super_admin
+                            else (
+                                user_payload.get("role") == "admin"
+                                or user_payload.get("username") == "admin"
+                            )
+                        )
+                        password = user_payload.pop("password", None)
+                        if is_admin_seed and admin_password_override:
+                            password = admin_password_override
+
+                        if not password:
+                            print(
+                                f"Skipping user {user_payload.get('username')} - No password configured."
+                            )
+                            continue
+
+                        hashed_password = await asyncio.to_thread(
+                            _hash_password_sync, password
+                        )
 
                         user = User(
                             tenant_id=tenant.id,
@@ -1585,7 +1721,8 @@ async def seed() -> None:
                 print(f"Error seeding database: {e}")
                 await db.rollback()
     finally:
-        await engine.dispose()
+        if dispose_engine:
+            await engine.dispose()
 
 
 if __name__ == "__main__":
@@ -1622,8 +1759,8 @@ Upgrade your `hatchback` CLI installation (`pip install --upgrade hatchback`, or
 | `hbk migrate create -m "msg"` | Runs `python -m alembic revision --autogenerate -m "msg"` using the async `alembic/env.py` and renames the file to sequential `<n>_<slug>.py`. |
 | `hbk migrate apply` | Runs `python -m alembic upgrade head` via `asyncio.run(run_async_migrations())`. |
 | `hbk migrate downgrade` | Runs `python -m alembic downgrade -1` (or `-r <rev>`). |
-| `hbk seed` | Runs `python seed.py` (`asyncio.run(seed())`). *(Note: `hbk seed` prompts for `ADMIN_PASSWORD`, though `seed.py` reads user passwords from `seeds.json`.)* |
-| `hbk inspect --url <db_url>` | **Still synchronous** (`create_engine` + `sqlacodegen`). `_to_sync_db_url()` strips `+asyncpg` and `+aiosqlite` so `.env` URLs work, provided `psycopg2-binary` is installed in the **CLI** environment (via Hatchback's `setup.py`). Note that `_to_sync_db_url()` does **not** normalize `postgres://` (use `postgresql://` or `postgresql+asyncpg://`), and inspected models still need manual `lazy="selectin"` review if accessed async. |
+| `hbk seed` | Runs `python seed.py` (`asyncio.run(seed())`). Passes `--password` / prompted password via `ADMIN_PASSWORD` env, which `seed.py` applies to the seeded admin user (leaving `seeds.json` fallback when blank). |
+| `hbk inspect --url <db_url>` | **Still synchronous** (`create_engine` + `sqlacodegen`). `_to_sync_db_url()` normalizes `postgres://`, `postgresql://`, `postgresql+asyncpg://`, `postgresql+psycopg2://`, and `sqlite+aiosqlite://`. SQLite works out of the box; PostgreSQL auto-detects an installed sync driver (`psycopg` or `psycopg2`, or install `pip install "hatchback[inspect]"`) and fails with a clear install hint if none is present. `--scaffold` adds `lazy="selectin"` to single-object relationships. |
 | `hbk upgrade` | Syncs `.github/skills/` (including updated async `clean-architecture` and `hatchback` skills). Never modifies `app/`, `tests/`, `alembic/`, `requirements.txt`, `pyproject.toml`, or `seed.py`. |
 | `hbk test` | Runs `pytest` from your project's virtualenv and propagates its exit code. |
 
@@ -1825,7 +1962,7 @@ Still keep `@pytest.mark.asyncio` on async test functions (as Hatchback's templa
 
 ### 15.3 Updating existing tests
 
-1. **HTTP & DB tests (`test_tenants.py`, `test_users.py`, `test_pq_auth.py`, `test_security.py` DB tests):**
+1. **HTTP & DB tests (`test_tenants.py`, `test_users.py`, `test_pq_auth.py`, `test_security.py`):**
    ```python
    # Before
    def test_read_main(client):
@@ -1844,6 +1981,7 @@ Still keep `@pytest.mark.asyncio` on async test functions (as Hatchback's templa
    await db_session.commit()
    await db_session.refresh(tenant)
    ```
+   *(Template `tests/test_security.py` also uses `httpx.AsyncClient` + `ASGITransport(app=...)` instead of `TestClient`, and the repository root includes `pytest.ini` with `asyncio_default_fixture_loop_scope = "function"`.)*
    *(Pure synchronous unit tests that don't use `client` or `db_session`—such as `tests/test_dependencies.py`—remain regular `def` tests.)*
 
 2. **Mocking async service methods (`test_auth_recovery.py`, `test_change_password.py`):**
@@ -1976,7 +2114,7 @@ TypeError: Object of type coroutine is not JSON serializable
   ```text
   sqlalchemy.exc.NoSuchModuleError: Can't load plugin: sqlalchemy.dialects:postgres
   ```
-  **Fix:** Pass `DATABASE_URL` through `normalize_database_url()` (and for `hbk inspect`, replace `postgres://` with `postgresql://`).
+  **Fix:** Pass `DATABASE_URL` through `normalize_database_url()` (note: `hbk inspect` now also normalizes `postgres://` automatically).
 - **`sslmode` passed to `asyncpg`:**
   ```text
   TypeError: connect() got an unexpected keyword argument 'sslmode'
@@ -2009,17 +2147,17 @@ TypeError: Object of type coroutine is not JSON serializable
 - [ ] Created a dedicated git branch and backed up the PostgreSQL database (`pg_dump`) and `.env`.
 - [ ] Verified Python `>=3.10`.
 - [ ] Updated `requirements.txt` and `pyproject.toml` (`sqlalchemy[asyncio]>=2.0.0`, `asyncpg`, `aiosqlite`, `pytest-asyncio`, `[tool.pytest.ini_options]`; removed `psycopg2-binary` and `sqlalchemy-utils`) and reinstalled dependencies.
-- [ ] Added `normalize_database_url()` and `get_database_url()` to `app/config/settings.py`; updated `.env.example` / `.env` and checked `docker-compose.yml` hostnames / `asyncpg` `?ssl=` params.
-- [ ] Migrated `app/config/database.py` (`_build_async_engine`, `AsyncSessionLocal` with `expire_on_commit=False`, `DeclarativeBase`, async `validate_database`, `async def get_db`).
+- [ ] Added `normalize_database_url()` and `get_database_url()` to `app/config/settings.py`; removed dead `ALLOWED_JWT_ALGORITHMS`/`get_jwt_algorithm()`; updated `.env.example` / `.env` (including `DATABASE_POOL_SIZE` & `DATABASE_POOL_SIZE_OVERFLOW`) and `docker-compose.yml` (`boilerplate_db` + `DATABASE_URL` override) / `?ssl=` params.
+- [ ] Migrated `app/config/database.py` (`_build_async_engine`, `AsyncSessionLocal` with `expire_on_commit=False`, `DeclarativeBase`, `check_database_connection`, `should_skip_db_startup_check`, async `validate_database`, `async def get_db`).
 - [ ] Updated `app/dependencies.py` (`AsyncSession`, `async def get_current_user`).
 - [ ] Added `lazy="selectin"` to `User.tenant` (and `Subscription.plan` if Stripe is installed) and reviewed custom models for eager loading.
-- [ ] Migrated `app/repositories/` (`base.py`, `tenant.py`, `user.py`, and custom repositories) to `AsyncSession` + SQLAlchemy 2.0 `select()`.
-- [ ] Migrated `app/services/` (`tenant.py`, `user.py`, `auth.py`, and custom services) to `AsyncSession` + `async def` DB methods.
+- [ ] Migrated `app/repositories/` (`base.py`, `tenant.py`, `user.py`, and custom repositories) to `AsyncSession` + SQLAlchemy 2.0 `select()`, with validated `order_by`/`descending` support.
+- [ ] Migrated `app/services/` (`tenant.py`, `user.py`, `auth.py`, `notification.py`, and custom services) to `AsyncSession` + `async def` DB methods, offloading blocking bcrypt and MailerSend calls via `asyncio.to_thread`.
 - [ ] Migrated `app/routes/` (`auth.py`, `tenant.py`, `user.py`, and custom routes) to `async def` + `UUID` path params where applicable.
-- [ ] Updated `app/main.py` lifespan to `await engine.dispose()` on shutdown.
-- [ ] Migrated optional Stripe module (`app/models/subscription.py`, `app/repositories/{plan,payment,subscription}.py`, `app/services/payment.py`, `app/routes/payment.py`), if installed.
+- [ ] Updated `app/main.py` lifespan to run `check_database_connection(engine)` on startup (skipped in `test` env) and `await engine.dispose()` on shutdown.
+- [ ] Migrated optional Stripe module (`app/models/subscription.py`, `app/repositories/{plan,payment,subscription}.py`, `app/services/payment.py` with `asyncio.to_thread` and service read methods, `app/routes/payment.py` delegating to `PaymentService`), if installed.
 - [ ] Migrated `alembic/env.py` to `async_engine_from_config` + `connection.run_sync(do_run_migrations)`.
-- [ ] Migrated `seed.py` to `asyncio.run(seed())` with `AsyncSessionLocal` and `await engine.dispose()`.
+- [ ] Migrated `seed.py` to `asyncio.run(seed())` with `AsyncSessionLocal`, `ADMIN_PASSWORD` support, `asyncio.to_thread` bcrypt hashing, and `await engine.dispose()`.
 - [ ] Updated any custom `hbk make` resources, background tasks, and standalone scripts.
 - [ ] Migrated `tests/conftest.py` and existing tests to `pytest-asyncio`, `sqlite+aiosqlite`, `AsyncClient` + `ASGITransport`, and `AsyncMock`.
 - [ ] Verified locally (`pytest`, `ruff check`, `alembic upgrade head --sql`).

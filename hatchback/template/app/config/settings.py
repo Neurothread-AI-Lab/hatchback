@@ -13,7 +13,6 @@ DEFAULT_CORS_ORIGINS = [
 ]
 
 MIN_SECRET_KEY_LENGTH = 32
-ALLOWED_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
 INSECURE_SECRET_KEY_PLACEHOLDERS = {
     "<generate-with-secrets-token-urlsafe>",
     "your_secret_key",
@@ -47,7 +46,7 @@ def validate_secret_key(secret_key: Optional[str]) -> str:
         raise RuntimeError(
             "SECRET_KEY environment variable is required and must not be empty. "
             "Set SECRET_KEY in your environment or .env file "
-            "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\")."
+            "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(48))\")."
         )
     cleaned = secret_key.strip()
     if cleaned.lower() in INSECURE_SECRET_KEY_PLACEHOLDERS or (
@@ -56,13 +55,13 @@ def validate_secret_key(secret_key: Optional[str]) -> str:
         raise RuntimeError(
             "SECRET_KEY must not be a placeholder value. "
             "Generate a strong random secret "
-            "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\")."
+            "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(48))\")."
         )
     if len(cleaned) < MIN_SECRET_KEY_LENGTH:
         raise RuntimeError(
             f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters long. "
             "Generate a strong random secret "
-            "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\")."
+            "(e.g. python -c \"import secrets; print(secrets.token_urlsafe(48))\")."
         )
     return cleaned
 
@@ -71,20 +70,6 @@ def get_secret_key(environ: Optional[Mapping[str, str]] = None) -> str:
     """Return SECRET_KEY from environment or fail fast with a clear error."""
     env = os.environ if environ is None else environ
     return validate_secret_key(env.get("SECRET_KEY"))
-
-
-def get_jwt_algorithm() -> str:
-    """Return the validated JWT signing algorithm."""
-    raw = os.getenv("ALGORITHM")
-    if raw is None:
-        return "HS256"
-    algorithm = raw.strip()
-    if algorithm not in ALLOWED_JWT_ALGORITHMS:
-        raise RuntimeError(
-            f"Unsupported ALGORITHM '{algorithm}'. "
-            f"Allowed algorithms: {sorted(ALLOWED_JWT_ALGORITHMS)}."
-        )
-    return algorithm
 
 
 def get_cors_origins() -> List[str]:

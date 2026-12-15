@@ -6,15 +6,16 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from app.config.settings import (
     DEFAULT_CORS_ORIGINS,
     get_cors_origins,
-    get_jwt_algorithm,
     get_secret_key,
 )
 from app.models.tenant import Tenant
+from app.security.keys import ALG_HS256, ALG_HYBRID_ED25519_MLDSA65, ALG_MLDSA65
+from app.security.tokens import TokenConfigurationError, TokenManager
 from app.services.auth import AuthService
 
 
@@ -50,18 +51,18 @@ async def test_public_register_cannot_self_assign_admin_role(client, db_session)
 
 def test_secret_key_missing_fails_fast(monkeypatch):
     monkeypatch.delenv("SECRET_KEY", raising=False)
-    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+    with pytest.raises(RuntimeError, match=r"SECRET_KEY.*token_urlsafe\(48\)"):
         get_secret_key()
 
     monkeypatch.setenv("SECRET_KEY", "   ")
-    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+    with pytest.raises(RuntimeError, match=r"SECRET_KEY.*token_urlsafe\(48\)"):
         get_secret_key()
 
 
 def test_secret_key_rejects_short_and_placeholder_values(monkeypatch):
     for short_key in ("x", "a" * 31, "   " + ("a" * 31) + "   "):
         monkeypatch.setenv("SECRET_KEY", short_key)
-        with pytest.raises(RuntimeError, match="32"):
+        with pytest.raises(RuntimeError, match=r"32.*token_urlsafe\(48\)"):
             get_secret_key()
 
     for placeholder in (
@@ -76,7 +77,7 @@ def test_secret_key_rejects_short_and_placeholder_values(monkeypatch):
         "replace_with_a_real_secret_key_here",
     ):
         monkeypatch.setenv("SECRET_KEY", placeholder)
-        with pytest.raises(RuntimeError, match="placeholder"):
+        with pytest.raises(RuntimeError, match=r"placeholder.*token_urlsafe\(48\)"):
             get_secret_key()
 
     valid_key = "a" * 32
@@ -85,17 +86,20 @@ def test_secret_key_rejects_short_and_placeholder_values(monkeypatch):
 
 
 def test_jwt_algorithm_validation(monkeypatch, tmp_path):
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SECRET_KEY", "valid-test-secret-key-at-least-32-chars")
     monkeypatch.delenv("ALGORITHM", raising=False)
-    assert get_jwt_algorithm() == "HS256"
+    monkeypatch.delenv("AUTH_TOKEN_ALGORITHM", raising=False)
+    assert TokenManager.from_env().algorithm == ALG_HYBRID_ED25519_MLDSA65
 
-    for alg in ("HS256", "HS384", "HS512"):
-        monkeypatch.setenv("ALGORITHM", alg)
-        assert get_jwt_algorithm() == alg
+    for alg in (ALG_HYBRID_ED25519_MLDSA65, ALG_MLDSA65, ALG_HS256):
+        monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", alg)
+        assert TokenManager.from_env().algorithm == alg
 
-    for bad_alg in ("none", "RS256", "hs256", "", "  "):
-        monkeypatch.setenv("ALGORITHM", bad_alg)
-        with pytest.raises(RuntimeError, match="ALGORITHM"):
-            get_jwt_algorithm()
+    for bad_alg in ("none", "RS256", "HS384", "HS512", "hs256"):
+        monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", bad_alg)
+        with pytest.raises(TokenConfigurationError, match="AUTH_TOKEN_ALGORITHM"):
+            TokenManager.from_env()
 
     template_root = Path(__file__).resolve().parents[1]
     base_env = {
@@ -121,9 +125,12 @@ def test_jwt_algorithm_validation(monkeypatch, tmp_path):
     base_env["PYTHONPATH"] = str(template_root)
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
     startup_cmd = (
-        "from fastapi.testclient import TestClient\n"
+        "import asyncio\n"
         "from app.main import app\n"
-        "with TestClient(app): pass\n"
+        "async def run():\n"
+        "    async with app.router.lifespan_context(app):\n"
+        "        pass\n"
+        "asyncio.run(run())\n"
     )
 
     for var_name in ("ALGORITHM", "AUTH_TOKEN_ALGORITHM"):
@@ -167,9 +174,12 @@ def _clean_startup_env(template_root: Path) -> dict[str, str]:
 def test_startup_fails_fast_in_hs256_mode_without_strong_secret(tmp_path):
     template_root = Path(__file__).resolve().parents[1]
     startup_cmd = (
-        "from fastapi.testclient import TestClient\n"
+        "import asyncio\n"
         "from app.main import app\n"
-        "with TestClient(app): pass\n"
+        "async def run():\n"
+        "    async with app.router.lifespan_context(app):\n"
+        "        pass\n"
+        "asyncio.run(run())\n"
     )
 
     for bad_secret in (None, "short", "your_secret_key"):
@@ -194,10 +204,15 @@ def test_startup_fails_fast_in_hs256_mode_without_strong_secret(tmp_path):
 def test_startup_fails_fast_in_pq_mode_without_keys_outside_dev_and_boots_in_test(tmp_path):
     template_root = Path(__file__).resolve().parents[1]
     startup_cmd = (
-        "from fastapi.testclient import TestClient\n"
+        "import asyncio\n"
+        "from httpx import ASGITransport, AsyncClient\n"
         "from app.main import app\n"
-        "with TestClient(app) as c:\n"
-        "    assert c.get('/health').status_code == 200\n"
+        "async def run():\n"
+        "    async with app.router.lifespan_context(app):\n"
+        "        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as c:\n"
+        "            resp = await c.get('/health')\n"
+        "            assert resp.status_code == 200\n"
+        "asyncio.run(run())\n"
     )
 
     for app_env in ("production", None):
@@ -258,7 +273,8 @@ def test_cors_settings_defaults_and_rejects_wildcard(monkeypatch):
             get_cors_origins()
 
 
-def test_cors_empty_env_blocks_localhost_origin(monkeypatch):
+@pytest.mark.asyncio
+async def test_cors_empty_env_blocks_localhost_origin(monkeypatch):
     monkeypatch.setenv("CORS_ORIGINS", "")
     custom_app = FastAPI()
     custom_app.add_middleware(
@@ -273,8 +289,10 @@ def test_cors_empty_env_blocks_localhost_origin(monkeypatch):
     def ping():
         return {"ok": True}
 
-    tc = TestClient(custom_app)
-    resp = tc.get("/ping", headers={"Origin": "http://localhost:3000"})
+    async with AsyncClient(
+        transport=ASGITransport(app=custom_app), base_url="http://test"
+    ) as client:
+        resp = await client.get("/ping", headers={"Origin": "http://localhost:3000"})
     assert "access-control-allow-origin" not in resp.headers
 
 
@@ -295,7 +313,8 @@ async def test_cors_headers_allow_configured_origin_and_block_unknown(client):
     assert "access-control-allow-origin" not in resp_unknown.headers
 
 
-def test_cors_custom_env_origin(monkeypatch):
+@pytest.mark.asyncio
+async def test_cors_custom_env_origin(monkeypatch):
     monkeypatch.setenv("CORS_ORIGINS", "https://custom.example.com")
     custom_app = FastAPI()
     custom_app.add_middleware(
@@ -310,10 +329,17 @@ def test_cors_custom_env_origin(monkeypatch):
     def ping():
         return {"ok": True}
 
-    tc = TestClient(custom_app)
-    r_ok = tc.get("/ping", headers={"Origin": "https://custom.example.com"})
-    assert r_ok.headers.get("access-control-allow-origin") == "https://custom.example.com"
-    assert r_ok.headers.get("access-control-allow-credentials") == "true"
+    async with AsyncClient(
+        transport=ASGITransport(app=custom_app), base_url="http://test"
+    ) as client:
+        r_ok = await client.get(
+            "/ping", headers={"Origin": "https://custom.example.com"}
+        )
+        assert (
+            r_ok.headers.get("access-control-allow-origin")
+            == "https://custom.example.com"
+        )
+        assert r_ok.headers.get("access-control-allow-credentials") == "true"
 
-    r_bad = tc.get("/ping", headers={"Origin": "http://localhost:3000"})
-    assert "access-control-allow-origin" not in r_bad.headers
+        r_bad = await client.get("/ping", headers={"Origin": "http://localhost:3000"})
+        assert "access-control-allow-origin" not in r_bad.headers

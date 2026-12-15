@@ -15,8 +15,8 @@ class PlanRepository(BaseRepository):
         )
         return result.scalars().first()
 
-    async def get_active(self):
-        result = await self.db.execute(
-            select(self.model).where(self.model.is_active.is_(True))
-        )
+    async def get_active(self, order_by=None, descending: bool = True):
+        stmt = select(self.model).where(self.model.is_active.is_(True))
+        stmt = self._apply_ordering(stmt, order_by=order_by, descending=descending)
+        result = await self.db.execute(stmt)
         return list(result.scalars().all())

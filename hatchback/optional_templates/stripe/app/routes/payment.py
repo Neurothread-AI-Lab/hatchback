@@ -9,9 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.database import get_db
 from app.dependencies import get_current_active_user
 from app.models.user import User
-from app.repositories.payment import PaymentRepository
-from app.repositories.plan import PlanRepository
-from app.repositories.subscription import SubscriptionRepository
 from app.services.payment import PaymentService
 
 logger = logging.getLogger(__name__)
@@ -32,24 +29,26 @@ class CheckoutSessionRequest(BaseModel):
 
 
 @router.get("/plans")
-async def list_plans(db: AsyncSession = Depends(get_db)):
-    return await PlanRepository(db).get_active()
+async def list_plans(
+    payment_service: PaymentService = Depends(get_payment_service),
+):
+    return await payment_service.list_active_plans()
 
 
 @router.get("/subscriptions/me")
 async def my_subscriptions(
-    db: AsyncSession = Depends(get_db),
+    payment_service: PaymentService = Depends(get_payment_service),
     current_user: User = Depends(get_current_active_user),
 ):
-    return await SubscriptionRepository(db).get_by_tenant(current_user.tenant_id)
+    return await payment_service.get_tenant_subscriptions(current_user.tenant_id)
 
 
 @router.get("/me")
 async def my_payments(
-    db: AsyncSession = Depends(get_db),
+    payment_service: PaymentService = Depends(get_payment_service),
     current_user: User = Depends(get_current_active_user),
 ):
-    return await PaymentRepository(db).get_by_tenant(current_user.tenant_id)
+    return await payment_service.get_tenant_payments(current_user.tenant_id)
 
 
 @router.post("/checkout-session")
@@ -96,7 +95,7 @@ async def stripe_webhook(
 
     payload = await request.body()
     try:
-        event = payment_service.construct_webhook_event(payload, stripe_signature)
+        event = await payment_service.construct_webhook_event(payload, stripe_signature)
     except stripe.SignatureVerificationError:
         logger.warning("Invalid Stripe webhook signature")
         raise HTTPException(status_code=400, detail="Invalid signature")

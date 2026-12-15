@@ -65,12 +65,14 @@ class UserRepository(BaseRepository):
         return result.scalars().first()
 
     async def get_all_by_tenant(
-        self, tenant_id: UUID, skip: int = 0, limit: int = 100
+        self,
+        tenant_id: UUID,
+        skip: int = 0,
+        limit: int = 100,
+        order_by=None,
+        descending: bool = True,
     ):
-        result = await self.db.execute(
-            select(self.model)
-            .where(self.model.tenant_id == tenant_id)
-            .offset(skip)
-            .limit(limit)
-        )
+        stmt = select(self.model).where(self.model.tenant_id == tenant_id)
+        stmt = self._apply_ordering(stmt, order_by=order_by, descending=descending)
+        result = await self.db.execute(stmt.offset(skip).limit(limit))
         return list(result.scalars().all())

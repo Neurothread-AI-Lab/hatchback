@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional
 from uuid import UUID
 
@@ -7,6 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
 from app.repositories.user import UserRepository
+
+
+def _hash_password_sync(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 class UserService:
@@ -50,9 +55,7 @@ class UserService:
                 status_code=400, detail="error.username_or_email_already_in_use"
             )
 
-        hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode(
-            "utf-8"
-        )
+        hashed = await asyncio.to_thread(_hash_password_sync, password)
         new_user = User(
             username=username,
             email=email,
@@ -66,9 +69,9 @@ class UserService:
 
     async def update_user(self, user: User, update_data: dict):
         if "password" in update_data and update_data["password"]:
-            hashed = bcrypt.hashpw(
-                update_data["password"].encode("utf-8"), bcrypt.gensalt()
-            ).decode("utf-8")
+            hashed = await asyncio.to_thread(
+                _hash_password_sync, update_data["password"]
+            )
             update_data["hashed_password"] = hashed
             del update_data["password"]
 
