@@ -961,6 +961,7 @@ def test_duplicate_json_keys_rejected_in_header_and_payload():
 
 def test_startup_fail_fast_and_config_error_not_swallowed(db_session, monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", ALG_HYBRID_ED25519_MLDSA65)
     for var in (
         "PQ_SIGNING_KEY_PATH",
         "PQ_PUBLIC_KEY_PATH",
@@ -968,6 +969,7 @@ def test_startup_fail_fast_and_config_error_not_swallowed(db_session, monkeypatc
         "PQ_PUBLIC_KEY_B64",
         "PQ_VERIFY_KEYS_PATH",
         "PQ_VERIFY_KEYS_B64",
+        "PQ_KEY_ID",
         "ALLOW_EPHEMERAL_PQ_KEYS",
     ):
         monkeypatch.delenv(var, raising=False)

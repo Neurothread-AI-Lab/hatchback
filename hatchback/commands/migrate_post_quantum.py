@@ -114,6 +114,8 @@ SCAN_SKIP_DIRS = {
     "node_modules",
 }
 
+PQ_ALGORITHMS = frozenset({"EdDSA+ML-DSA-65", "ML-DSA-65"})
+
 
 @dataclass
 class StepResult:
@@ -151,6 +153,7 @@ class MigrationReport:
     backup_dir: Optional[Path] = None
     phase: str = "b"
     key_format: Optional[str] = None
+    env_cutover_state: str = "none"
 
 
 class BackupManager:
@@ -377,6 +380,36 @@ def _parse_env_keys(content: str) -> tuple[dict[str, str], set[str]]:
     return active, commented
 
 
+def _replace_env_key_lines(
+    content: str,
+    replacements: dict[str, str],
+) -> tuple[str, list[str]]:
+    """Replace active key=value lines in .env while preserving comments and ordering."""
+    if not replacements:
+        return content, []
+
+    lines = content.splitlines()
+    new_lines: list[str] = []
+    changed: list[str] = []
+    for raw_line in lines:
+        match = re.match(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", raw_line)
+        if match and not raw_line.lstrip().startswith("#"):
+            indent, key, current_val = match.group(1), match.group(2), match.group(3)
+            if key in replacements:
+                target_val = replacements[key]
+                if current_val.strip() != target_val:
+                    new_lines.append(f"{indent}{key}={target_val}")
+                    if key not in changed:
+                        changed.append(key)
+                    continue
+        new_lines.append(raw_line)
+
+    if not new_lines:
+        return "", changed
+    trailing = "\n" if content.endswith(("\n", "\r")) or changed else ""
+    return "\n".join(new_lines) + trailing, changed
+
+
 def _step_1_backup(
     config: MigrationConfig,
     report: MigrationReport,
@@ -533,11 +566,18 @@ def _step_1_backup(
                     else:
                         git_notes.append("git branch/tag declined by user")
 
-    env_note = (
-        ".env and modified files backed up lazily to .hatchback-backup/"
-        if (config.project_dir / ".env").is_file()
-        else "no .env present; modified files backed up lazily to .hatchback-backup/"
-    )
+    if config.dry_run:
+        env_note = (
+            ".env and modified files would be backed up lazily to .hatchback-backup/"
+            if (config.project_dir / ".env").is_file()
+            else "no .env present; modified files would be backed up lazily to .hatchback-backup/"
+        )
+    else:
+        env_note = (
+            ".env and modified files backed up lazily to .hatchback-backup/"
+            if (config.project_dir / ".env").is_file()
+            else "no .env present; modified files backed up lazily to .hatchback-backup/"
+        )
     return StepResult(
         1,
         "Back up (git, .env, pg_dump)",
@@ -546,9 +586,67 @@ def _step_1_backup(
     )
 
 
+def _get_installed_hatchback_version() -> Optional[str]:
+    """Query the installed `hatchback` distribution version in a fresh subprocess."""
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import importlib.metadata as m; print(m.version('hatchback'))",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    version = proc.stdout.strip()
+    return version or None
+
+
+def _build_reexec_argv(
+    config: MigrationConfig,
+    *,
+    phase: str,
+    key_format: Optional[str],
+) -> list[str]:
+    """Build argv to re-exec `python -m hatchback migrate-post-quantum` after pip upgrade."""
+    argv = [
+        sys.executable,
+        "-m",
+        "hatchback",
+        "migrate-post-quantum",
+        "--project-dir",
+        str(config.project_dir),
+        "--phase",
+        phase,
+        "--skip-pip-upgrade",
+        "--skip-git",
+    ]
+    if key_format:
+        argv.extend(["--key-format", key_format])
+    if config.yes:
+        argv.append("--yes")
+    if config.dry_run:
+        argv.append("--dry-run")
+    if config.skip_install:
+        argv.append("--skip-install")
+    if config.skip_tests:
+        argv.append("--skip-tests")
+    if config.skip_verify:
+        argv.append("--skip-verify")
+    return argv
+
+
 def _step_3_upgrade_skills(
     config: MigrationConfig,
     backup: BackupManager,
+    *,
+    phase: str = "b",
+    key_format: Optional[str] = None,
 ) -> StepResult:
     console.print(
         f"[bold cyan]Step 3/13: Hatchback Package (v{__version__}) & Skills Sync[/bold cyan]"
@@ -559,15 +657,37 @@ def _step_3_upgrade_skills(
             "  Run 'pip install --upgrade hatchback' before syncing skills?",
             default=False,
         ):
+            before_ver = _get_installed_hatchback_version()
             proc = subprocess.run(
                 [sys.executable, "-m", "pip", "install", "--upgrade", "hatchback"],
                 check=False,
             )
-            pip_note = (
-                "pip upgrade succeeded"
-                if proc.returncode == 0
-                else f"pip upgrade exited {proc.returncode}"
-            )
+            if proc.returncode == 0:
+                after_ver = _get_installed_hatchback_version()
+                if before_ver and after_ver and after_ver != before_ver:
+                    console.print(
+                        f"  [bold green]Hatchback upgraded ({before_ver} -> {after_ver}). "
+                        "Restarting command so the updated code and templates are used...[/bold green]"
+                    )
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    argv = _build_reexec_argv(
+                        config, phase=phase, key_format=key_format
+                    )
+                    os.execv(sys.executable, argv)
+                    return StepResult(
+                        3,
+                        "Hatchback upgrade & skills sync",
+                        "automated",
+                        f"upgraded hatchback {before_ver} -> {after_ver}; re-execing",
+                    )
+                pip_note = (
+                    "pip upgrade succeeded (already latest)"
+                    if before_ver and after_ver
+                    else "pip upgrade succeeded"
+                )
+            else:
+                pip_note = f"pip upgrade exited {proc.returncode}"
     else:
         console.print(f"  [dim]Using installed hatchback v{__version__} templates.[/dim]")
 
@@ -600,8 +720,10 @@ def _step_3_upgrade_skills(
             else:
                 unchanged += 1
 
-    prefix = "[dry-run] " if config.dry_run else ""
-    detail = f"{prefix}skills +{added} ~{updated} ={unchanged}; {pip_note}"
+    if config.dry_run:
+        detail = f"[dry-run] would sync skills (+{added} ~{updated} ={unchanged}); {pip_note}"
+    else:
+        detail = f"skills +{added} ~{updated} ={unchanged}; {pip_note}"
     console.print(f"  [green]{detail}[/green]")
     return StepResult(3, "Hatchback upgrade & skills sync", "automated", detail)
 
@@ -645,7 +767,8 @@ def _update_requirements_txt(
     backup.backup_file(req_path)
     if not dry_run:
         _write_text(str(req_path), updated, encoding)
-    return "replaced python-jose with cryptography>=48.0.0" if replaced else "added cryptography>=48.0.0"
+        return "replaced python-jose with cryptography>=48.0.0" if replaced else "added cryptography>=48.0.0"
+    return "would replace python-jose with cryptography>=48.0.0" if replaced else "would add cryptography>=48.0.0"
 
 
 def _update_pyproject_toml(
@@ -667,7 +790,8 @@ def _update_pyproject_toml(
         backup.backup_file(pyproject_path)
         if not dry_run and tpl_pyproject.is_file():
             shutil.copy2(tpl_pyproject, pyproject_path)
-        return "pyproject.toml upgraded from template"
+            return "pyproject.toml upgraded from template"
+        return "pyproject.toml would be upgraded from template"
 
     content, encoding = _read_text(str(pyproject_path))
     if "python-jose" in content.lower():
@@ -691,7 +815,8 @@ def _update_pyproject_toml(
         backup.backup_file(pyproject_path)
         if not dry_run:
             _write_text(str(pyproject_path), updated, encoding)
-        return "pyproject.toml replaced python-jose with cryptography>=48.0.0"
+            return "pyproject.toml replaced python-jose with cryptography>=48.0.0"
+        return "pyproject.toml would replace python-jose with cryptography>=48.0.0"
 
     return "pyproject.toml left untouched (custom)"
 
@@ -818,10 +943,16 @@ def _step_5_security_module(
             counts[outcome] += 1
 
     status = "manual" if counts["conflict"] else "automated"
-    detail = (
-        f"created={counts['created']}, replaced={counts['replaced']}, "
-        f"unchanged={counts['unchanged']}, manual={counts['conflict']}"
-    )
+    if config.dry_run:
+        detail = (
+            f"[dry-run] would create={counts['created']}, replace={counts['replaced']}, "
+            f"unchanged={counts['unchanged']}, manual={counts['conflict']}"
+        )
+    else:
+        detail = (
+            f"created={counts['created']}, replaced={counts['replaced']}, "
+            f"unchanged={counts['unchanged']}, manual={counts['conflict']}"
+        )
     console.print(f"  {detail}")
     return StepResult(5, "Copy app/security/ files", status, detail)
 
@@ -875,10 +1006,16 @@ def _step_6_merge_app_files(
         counts[dockerfile_outcome] += 1
 
     status = "partial" if counts["conflict"] else "automated"
-    detail = (
-        f"created={counts['created']}, replaced={counts['replaced']}, "
-        f"unchanged={counts['unchanged']}, conflicts={counts['conflict']}"
-    )
+    if config.dry_run:
+        detail = (
+            f"[dry-run] would create={counts['created']}, replace={counts['replaced']}, "
+            f"unchanged={counts['unchanged']}, conflicts={counts['conflict']}"
+        )
+    else:
+        detail = (
+            f"created={counts['created']}, replaced={counts['replaced']}, "
+            f"unchanged={counts['unchanged']}, conflicts={counts['conflict']}"
+        )
     console.print(f"  {detail}")
     return StepResult(6, "Merge core & optional app files", status, detail)
 
@@ -922,14 +1059,21 @@ def _step_7_ignore_files(
         if not config.dry_run and tpl_gi.is_file():
             shutil.copy2(tpl_gi, gitignore_path)
             _update_ignore_file(gitignore_path, backup, dry_run=config.dry_run)
-        gi_msg = ".gitignore created from template"
+        gi_msg = (
+            "would create .gitignore from template"
+            if config.dry_run
+            else ".gitignore created from template"
+        )
     else:
         added_gi = _update_ignore_file(gitignore_path, backup, dry_run=config.dry_run)
-        gi_msg = (
-            f".gitignore +{added_gi} entries"
-            if added_gi > 0
-            else ".gitignore already up to date"
-        )
+        if added_gi > 0:
+            gi_msg = (
+                f"would add {added_gi} entries to .gitignore"
+                if config.dry_run
+                else f".gitignore +{added_gi} entries"
+            )
+        else:
+            gi_msg = ".gitignore already up to date"
 
     dockerignore_path = config.project_dir / ".dockerignore"
     added_di = _update_ignore_file(dockerignore_path, backup, dry_run=config.dry_run)
@@ -938,7 +1082,11 @@ def _step_7_ignore_files(
     elif added_di == 0:
         di_msg = ".dockerignore already up to date"
     else:
-        di_msg = f".dockerignore +{added_di} entries"
+        di_msg = (
+            f"would add {added_di} entries to .dockerignore"
+            if config.dry_run
+            else f".dockerignore +{added_di} entries"
+        )
 
     detail = f"{gi_msg}; {di_msg}"
     console.print(f"  {detail}")
@@ -950,11 +1098,13 @@ def _step_8_env_files(
     backup: BackupManager,
     phase: str,
     key_format: Optional[str],
+    report: MigrationReport,
 ) -> StepResult:
     console.print("[bold cyan]Step 8/13: Update .env & .env.example[/bold cyan]")
     env_path = config.project_dir / ".env"
     env_example_path = config.project_dir / ".env.example"
     notes: list[str] = []
+    step_status = "automated"
 
     desired_env: list[tuple[str, str]] = [
         ("APP_ENV", "development"),
@@ -994,35 +1144,107 @@ def _step_8_env_files(
             )
             notes.append("warned on unsafe CORS_ORIGINS in .env")
 
-        if "AUTH_TOKEN_ALGORITHM" in active:
-            cur_alg = active["AUTH_TOKEN_ALGORITHM"]
-            if phase == "a" and cur_alg != "HS256":
+        replacements: dict[str, str] = {}
+        cutover_noted = False
+
+        if phase == "a":
+            report.env_cutover_state = "phase_a"
+            if "AUTH_TOKEN_ALGORITHM" in active and active["AUTH_TOKEN_ALGORITHM"] != "HS256":
+                cur_alg = active["AUTH_TOKEN_ALGORITHM"]
                 console.print(
                     f"  [yellow]Warning: .env already sets AUTH_TOKEN_ALGORITHM={cur_alg} "
                     "(Phase A expects HS256; existing value preserved).[/yellow]"
                 )
-            elif phase == "b" and cur_alg == "HS256":
-                console.print(
-                    "  [yellow]Warning: .env still sets AUTH_TOKEN_ALGORITHM=HS256 "
-                    "(Phase B expects EdDSA+ML-DSA-65 or ML-DSA-65; existing value preserved).[/yellow]"
-                )
+        else:
+            if "AUTH_TOKEN_ALGORITHM" not in active:
+                report.env_cutover_state = "added"
+            else:
+                cur_alg = active["AUTH_TOKEN_ALGORITHM"]
+                cur_alg_clean = cur_alg.strip().strip('"').strip("'")
+                if cur_alg_clean == "HS256":
+                    legacy_val = (
+                        active.get("AUTH_ACCEPT_LEGACY_HS256_TOKENS", "")
+                        .strip()
+                        .strip('"')
+                        .strip("'")
+                        .lower()
+                    )
+                    if config.dry_run:
+                        replacements["AUTH_TOKEN_ALGORITHM"] = "EdDSA+ML-DSA-65"
+                        if "AUTH_ACCEPT_LEGACY_HS256_TOKENS" in active and legacy_val != "false":
+                            replacements["AUTH_ACCEPT_LEGACY_HS256_TOKENS"] = "false"
+                        report.env_cutover_state = "switched"
+                        console.print(
+                            "  [cyan][dry-run] Would switch AUTH_TOKEN_ALGORITHM from HS256 "
+                            "to EdDSA+ML-DSA-65 in .env (users will have to log in again).[/cyan]"
+                        )
+                    else:
+                        do_switch = config.yes or Confirm.ask(
+                            "  Switch AUTH_TOKEN_ALGORITHM from HS256 to EdDSA+ML-DSA-65 in .env? "
+                            "users will have to log in again",
+                            default=True,
+                        )
+                        if do_switch:
+                            replacements["AUTH_TOKEN_ALGORITHM"] = "EdDSA+ML-DSA-65"
+                            if (
+                                "AUTH_ACCEPT_LEGACY_HS256_TOKENS" in active
+                                and legacy_val != "false"
+                            ):
+                                replacements["AUTH_ACCEPT_LEGACY_HS256_TOKENS"] = "false"
+                            report.env_cutover_state = "switched"
+                        else:
+                            report.env_cutover_state = "declined"
+                            step_status = "partial"
+                            cutover_noted = True
+                            console.print(
+                                "  [yellow]Warning: .env cutover declined — AUTH_TOKEN_ALGORITHM=HS256 "
+                                "preserved. Re-run Phase B or update .env manually to cut over.[/yellow]"
+                            )
+                            notes.append("cutover declined (.env still HS256)")
+                elif cur_alg_clean in PQ_ALGORITHMS:
+                    report.env_cutover_state = "already_pq"
+                else:
+                    report.env_cutover_state = "custom_preserved"
+                    step_status = "partial"
+                    cutover_noted = True
+                    console.print(
+                        f"  [yellow]Warning: .env sets custom AUTH_TOKEN_ALGORITHM={cur_alg} "
+                        "(Phase B expects EdDSA+ML-DSA-65 or ML-DSA-65; existing value preserved).[/yellow]"
+                    )
+                    notes.append(f"preserved custom AUTH_TOKEN_ALGORITHM={cur_alg}")
 
+        modified_content, changed_keys = _replace_env_key_lines(content, replacements)
         additions = [(k, v) for k, v in desired_env if k not in active]
-        if additions:
-            lines = content.splitlines()
-            if lines and lines[-1].strip() != "":
-                lines.append("")
-            lines.append("# Post-quantum auth settings (added by hbk migrate-post-quantum)")
-            for k, v in additions:
-                lines.append(f"{k}={v}")
+        if changed_keys or additions:
+            lines = modified_content.splitlines()
+            if additions:
+                if lines and lines[-1].strip() != "":
+                    lines.append("")
+                header = "# Post-quantum auth settings (added by hbk migrate-post-quantum)"
+                if header not in lines:
+                    lines.append(header)
+                for k, v in additions:
+                    lines.append(f"{k}={v}")
             updated = "\n".join(lines) + "\n"
             backup.backup_file(env_path)
             if not config.dry_run:
                 _write_text(str(env_path), updated, encoding)
-            notes.append(f".env +{len(additions)} var(s)")
-        else:
+
+            env_actions: list[str] = []
+            if changed_keys:
+                verb = "would switch" if config.dry_run else "switched"
+                env_actions.append(f"{verb} {', '.join(changed_keys)}")
+            if additions:
+                env_actions.append(
+                    f"would add {len(additions)} var(s)"
+                    if config.dry_run
+                    else f"+{len(additions)} var(s)"
+                )
+            notes.append(f".env {'; '.join(env_actions)}")
+        elif not cutover_noted:
             notes.append(".env already has required vars")
     else:
+        report.env_cutover_state = "no_env" if phase == "b" else "phase_a"
         notes.append(".env not present (skipped)")
 
     if env_example_path.is_file():
@@ -1070,13 +1292,17 @@ def _step_8_env_files(
             backup.backup_file(env_example_path)
             if not config.dry_run:
                 _write_text(str(env_example_path), ex_updated, ex_encoding)
-            notes.append(f".env.example +{len(ex_additions)} var(s)")
+            notes.append(
+                f".env.example would add {len(ex_additions)} var(s)"
+                if config.dry_run
+                else f".env.example +{len(ex_additions)} var(s)"
+            )
         else:
             notes.append(".env.example already up to date")
 
     detail = "; ".join(notes)
     console.print(f"  {detail}")
-    return StepResult(8, "Configure .env & .env.example", "automated", detail)
+    return StepResult(8, "Configure .env & .env.example", step_status, detail)
 
 
 def _step_9_generate_keys(
@@ -1222,14 +1448,20 @@ def _step_10_tests(
         if outcome in counts:
             counts[outcome] += 1
 
-    merge_summary = (
-        f"created={counts['created']}, replaced={counts['replaced']}, "
-        f"unchanged={counts['unchanged']}, conflicts={counts['conflict']}"
-    )
+    if config.dry_run:
+        merge_summary = (
+            f"[dry-run] would create={counts['created']}, replace={counts['replaced']}, "
+            f"unchanged={counts['unchanged']}, conflicts={counts['conflict']}"
+        )
+    else:
+        merge_summary = (
+            f"created={counts['created']}, replaced={counts['replaced']}, "
+            f"unchanged={counts['unchanged']}, conflicts={counts['conflict']}"
+        )
     console.print(f"  {merge_summary}")
 
     if config.skip_tests or config.dry_run:
-        skip_reason = "[dry-run] pytest skipped" if config.dry_run else "pytest skipped (--skip-tests)"
+        skip_reason = "pytest skipped (dry-run)" if config.dry_run else "pytest skipped (--skip-tests)"
         status = "partial" if counts["conflict"] else "automated"
         return StepResult(10, "Merge tests & run pytest", status, f"{merge_summary}; {skip_reason}")
 
@@ -1319,6 +1551,7 @@ def _step_11_clients_proxies(config: MigrationConfig) -> StepResult:
 def _step_12_rollout_guidance(
     config: MigrationConfig,
     phase: str,
+    report: MigrationReport,
 ) -> StepResult:
     console.print("[bold cyan]Step 12/13: Two-Phase Rollout Plan[/bold cyan]")
     env_path = config.project_dir / ".env"
@@ -1339,30 +1572,101 @@ def _step_12_rollout_guidance(
             )
         console.print(
             Panel(
-                "Stage A (Legacy HS256 compatibility) active:\n"
+                "Stage A (Legacy HS256 compatibility) "
+                + ("preview (dry-run):\n" if config.dry_run else "active:\n")
+                + "• Old HS256 tokens keep working while new logins receive strict HS256 tokens.\n"
                 "1. Deploy with AUTH_TOKEN_ALGORITHM=HS256 and AUTH_ACCEPT_LEGACY_HS256_TOKENS=true.\n"
                 "2. Wait ~30 minutes + AUTH_TOKEN_LEEWAY_SECONDS for pre-upgrade HS256 tokens to expire.\n"
-                "3. Set AUTH_ACCEPT_LEGACY_HS256_TOKENS=false and verify old tokens return 401.\n"
-                "4. Re-run 'hbk migrate-post-quantum --phase b' when ready to cut over to EdDSA+ML-DSA-65.\n"
+                "3. Re-run 'hbk migrate-post-quantum --phase b' to cut over to EdDSA+ML-DSA-65 "
+                "(or set AUTH_ACCEPT_LEGACY_HS256_TOKENS=false first to verify old tokens return 401).\n"
                 "Note: AUTH_ACCEPT_LEGACY_HS256_TOKENS only applies when AUTH_TOKEN_ALGORITHM=HS256.",
                 title="Phase A Rollout Guidance",
                 border_style="cyan",
+            )
+        )
+        prefix = "[dry-run] " if config.dry_run else ""
+        state_word = "would be configured" if config.dry_run else "active"
+        return StepResult(
+            12,
+            "Two-phase rollout guidance",
+            "partial",
+            f"{prefix}Phase A {state_word}; old HS256 tokens keep working. {msg} Wait ~31m then switch to Phase B",
+        )
+
+    if report.env_cutover_state == "declined":
+        console.print(
+            Panel(
+                "Stage B (EdDSA+ML-DSA-65) selected, but .env cutover was declined:\n"
+                "• .env still sets AUTH_TOKEN_ALGORITHM=HS256.\n"
+                "• Re-run 'hbk migrate-post-quantum --phase b' (or update AUTH_TOKEN_ALGORITHM=EdDSA+ML-DSA-65 "
+                "and AUTH_ACCEPT_LEGACY_HS256_TOKENS=false in .env) to complete the cutover.",
+                title="Phase B Rollout Guidance",
+                border_style="yellow",
             )
         )
         return StepResult(
             12,
             "Two-phase rollout guidance",
             "partial",
-            f"Phase A active; {msg} Wait ~31m then switch to Phase B",
+            "Phase B .env cutover declined; .env still uses HS256",
         )
 
+    if report.env_cutover_state == "custom_preserved":
+        console.print(
+            Panel(
+                "Stage B (EdDSA+ML-DSA-65) selected, custom AUTH_TOKEN_ALGORITHM preserved:\n"
+                "• Your custom AUTH_TOKEN_ALGORITHM in .env was left untouched.\n"
+                "• Switch AUTH_TOKEN_ALGORITHM to EdDSA+ML-DSA-65 (or ML-DSA-65) manually when ready to cut over.",
+                title="Phase B Rollout Guidance",
+                border_style="yellow",
+            )
+        )
+        return StepResult(
+            12,
+            "Two-phase rollout guidance",
+            "partial",
+            "Custom AUTH_TOKEN_ALGORITHM preserved in .env; manual cutover required",
+        )
+
+    if config.dry_run:
+        switch_note = (
+            "• .env would be switched from HS256 to EdDSA+ML-DSA-65 (and AUTH_ACCEPT_LEGACY_HS256_TOKENS=false).\n"
+            if report.env_cutover_state == "switched"
+            else "• .env would be configured for EdDSA+ML-DSA-65.\n"
+        )
+        console.print(
+            Panel(
+                "Stage B (EdDSA+ML-DSA-65) cutover preview (dry-run):\n"
+                + switch_note
+                + "• Once applied, users must log in again; old HS256 tokens will return 401.\n"
+                "• SECRET_KEY is NOT required in EdDSA+ML-DSA-65 or ML-DSA-65 modes.\n"
+                "• (If zero-relogin transition is required, see the temporary bridge in docs/upgrading/post-quantum-auth.md Step 5.)",
+                title="Phase B Rollout Guidance",
+                border_style="cyan",
+            )
+        )
+        return StepResult(
+            12,
+            "Two-phase rollout guidance",
+            "manual",
+            "[dry-run] Phase B cutover would be applied; users must log in again (old HS256 tokens will return 401)",
+        )
+
+    switch_line = (
+        "• Cutover applied: .env switched from HS256 to EdDSA+ML-DSA-65 "
+        "(AUTH_ACCEPT_LEGACY_HS256_TOKENS=false).\n"
+        if report.env_cutover_state == "switched"
+        else "• Cutover applied: EdDSA+ML-DSA-65 active.\n"
+    )
     console.print(
         Panel(
-            "Stage B (EdDSA+ML-DSA-65) selected:\n"
+            "Stage B (EdDSA+ML-DSA-65) cutover applied:\n"
+            + switch_line
+            + "• Users must log in again; old HS256 tokens now return 401 Unauthorized.\n"
             "• SECRET_KEY is NOT required in EdDSA+ML-DSA-65 or ML-DSA-65 modes.\n"
-            "• AUTH_ACCEPT_LEGACY_HS256_TOKENS does NOT apply in PQ mode; users holding old HS256 tokens must re-login\n"
-            "  (unless you add the temporary bridge in docs/upgrading/post-quantum-auth.md Step 5).\n"
-            "• Remove legacy SECRET_KEY and AUTH_ACCEPT_LEGACY_HS256_TOKENS after verifying cutover.",
+            "• AUTH_ACCEPT_LEGACY_HS256_TOKENS does NOT apply in PQ mode; remove legacy SECRET_KEY and "
+            "AUTH_ACCEPT_LEGACY_HS256_TOKENS after verifying cutover.\n"
+            "• (If zero-relogin transition is required, see the temporary bridge in docs/upgrading/post-quantum-auth.md Step 5.)",
             title="Phase B Rollout Guidance",
             border_style="cyan",
         )
@@ -1371,7 +1675,7 @@ def _step_12_rollout_guidance(
         12,
         "Two-phase rollout guidance",
         "manual",
-        "Phase B active; re-login required for prior HS256 sessions",
+        "Phase B cutover applied; users must log in again (old HS256 tokens now return 401)",
     )
 
 
@@ -1479,8 +1783,13 @@ def _step_13_verify_production_fail_fast(
 
 
 def _render_summary(config: MigrationConfig, report: MigrationReport) -> None:
+    title = (
+        "Post-Quantum Migration Summary (13 Steps — Dry Run)"
+        if config.dry_run
+        else "Post-Quantum Migration Summary (13 Steps)"
+    )
     table = Table(
-        title="Post-Quantum Migration Summary (13 Steps)",
+        title=title,
         box=box.ROUNDED,
         show_lines=False,
     )
@@ -1489,13 +1798,22 @@ def _render_summary(config: MigrationConfig, report: MigrationReport) -> None:
     table.add_column("Status")
     table.add_column("Details / Action Required")
 
-    status_styles = {
-        "automated": "[green]Done (Auto)[/green]",
-        "partial": "[yellow]Partial / Needs Action[/yellow]",
-        "manual": "[cyan]Manual Guidance[/cyan]",
-        "skipped": "[dim]Skipped[/dim]",
-        "failed": "[bold red]Failed[/bold red]",
-    }
+    if config.dry_run:
+        status_styles = {
+            "automated": "[green]Would do (Auto)[/green]",
+            "partial": "[yellow]Would need action[/yellow]",
+            "manual": "[cyan]Manual Guidance[/cyan]",
+            "skipped": "[dim]Skipped (Dry-run)[/dim]",
+            "failed": "[bold red]Failed[/bold red]",
+        }
+    else:
+        status_styles = {
+            "automated": "[green]Done (Auto)[/green]",
+            "partial": "[yellow]Partial / Needs Action[/yellow]",
+            "manual": "[cyan]Manual Guidance[/cyan]",
+            "skipped": "[dim]Skipped[/dim]",
+            "failed": "[bold red]Failed[/bold red]",
+        }
 
     for step in report.steps:
         table.add_row(
@@ -1514,23 +1832,40 @@ def _render_summary(config: MigrationConfig, report: MigrationReport) -> None:
             f"    diff -u {rel} {rel}.hatchback-new"
             for rel in report.manual_merge_files
         ]
-        console.print(
-            Panel(
-                "The following files had local modifications and were NOT overwritten.\n"
-                "New template versions were written alongside as *.hatchback-new:\n\n"
-                + "\n".join(diff_lines),
-                title="Manual Merge Required",
-                border_style="yellow",
+        if config.dry_run:
+            console.print(
+                Panel(
+                    "The following files have local modifications and would NOT be overwritten.\n"
+                    "New template versions would be written alongside as *.hatchback-new:\n\n"
+                    + "\n".join(diff_lines),
+                    title="Manual Merge Would Be Required (Dry-run)",
+                    border_style="yellow",
+                )
             )
-        )
+        else:
+            console.print(
+                Panel(
+                    "The following files had local modifications and were NOT overwritten.\n"
+                    "New template versions were written alongside as *.hatchback-new:\n\n"
+                    + "\n".join(diff_lines),
+                    title="Manual Merge Required",
+                    border_style="yellow",
+                )
+            )
 
     if report.backup_dir is not None:
         rel_backup = report.backup_dir.relative_to(config.project_dir)
         console.print(f"[dim]Backups saved under: {rel_backup}[/dim]")
 
-    console.print(
-        "[dim]Nothing was committed. Review 'git status' and 'git diff' before committing.[/dim]"
-    )
+    if config.dry_run:
+        console.print(
+            "[dim]Dry-run complete: no files, git state, backups, or keys were modified. "
+            "Re-run without --dry-run to apply.[/dim]"
+        )
+    else:
+        console.print(
+            "[dim]Nothing was committed. Review 'git status' and 'git diff' before committing.[/dim]"
+        )
 
 
 def run_migration(config: MigrationConfig) -> MigrationReport:
@@ -1606,7 +1941,9 @@ def run_migration(config: MigrationConfig) -> MigrationReport:
     report.steps.append(StepResult(2, "Check Python >= 3.10", "automated", py_msg))
 
     # Step 3: Hatchback upgrade & skills sync
-    report.steps.append(_step_3_upgrade_skills(config, backup))
+    report.steps.append(
+        _step_3_upgrade_skills(config, backup, phase=phase, key_format=key_format)
+    )
 
     # Step 4: Dependencies & mldsa check
     report.steps.append(_step_4_dependencies(config, backup, report))
@@ -1621,7 +1958,7 @@ def run_migration(config: MigrationConfig) -> MigrationReport:
     report.steps.append(_step_7_ignore_files(config, backup))
 
     # Step 8: .env & .env.example
-    report.steps.append(_step_8_env_files(config, backup, phase, key_format))
+    report.steps.append(_step_8_env_files(config, backup, phase, key_format, report))
 
     # Step 9: Generate PQ keys
     step_9 = _step_9_generate_keys(config, phase, key_format)
@@ -1636,7 +1973,7 @@ def run_migration(config: MigrationConfig) -> MigrationReport:
     report.steps.append(_step_11_clients_proxies(config))
 
     # Step 12: Rollout guidance
-    report.steps.append(_step_12_rollout_guidance(config, phase))
+    report.steps.append(_step_12_rollout_guidance(config, phase, report))
 
     # Step 13: Production fail-fast verification
     report.steps.append(_step_13_verify_production_fail_fast(config, phase, report))

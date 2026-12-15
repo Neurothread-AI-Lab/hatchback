@@ -97,28 +97,7 @@ def test_jwt_algorithm_validation(monkeypatch, tmp_path):
             get_jwt_algorithm()
 
     template_root = Path(__file__).resolve().parents[1]
-    base_env = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in {
-            "SECRET_KEY",
-            "AUTH_TOKEN_ALGORITHM",
-            "ALGORITHM",
-            "APP_ENV",
-            "ENVIRONMENT",
-            "FASTAPI_ENV",
-            "ALLOW_EPHEMERAL_PQ_KEYS",
-            "PQ_SIGNING_KEY_PATH",
-            "PQ_PUBLIC_KEY_PATH",
-            "PQ_VERIFY_KEYS_PATH",
-            "PQ_SIGNING_KEY_B64",
-            "PQ_PUBLIC_KEY_B64",
-            "PQ_VERIFY_KEYS_B64",
-        }
-    }
-    base_env["PYTHONPATH"] = str(template_root)
-    base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    base_env = _clean_startup_env(template_root)
     startup_cmd = (
         "from fastapi.testclient import TestClient\n"
         "from app.main import app\n"
@@ -146,6 +125,11 @@ def _clean_startup_env(template_root: Path) -> dict[str, str]:
         "SECRET_KEY",
         "AUTH_TOKEN_ALGORITHM",
         "ALGORITHM",
+        "AUTH_TOKEN_ISSUER",
+        "AUTH_TOKEN_AUDIENCE",
+        "AUTH_TOKEN_LEEWAY_SECONDS",
+        "AUTH_ACCEPT_LEGACY_HS256_TOKENS",
+        "CORS_ORIGINS",
         "APP_ENV",
         "ENVIRONMENT",
         "FASTAPI_ENV",
@@ -156,6 +140,7 @@ def _clean_startup_env(template_root: Path) -> dict[str, str]:
         "PQ_SIGNING_KEY_B64",
         "PQ_PUBLIC_KEY_B64",
         "PQ_VERIFY_KEYS_B64",
+        "PQ_KEY_ID",
     }
     env = {k: v for k, v in os.environ.items() if k not in stripped}
     env["PYTHONPATH"] = str(template_root)

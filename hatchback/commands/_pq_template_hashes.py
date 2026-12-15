@@ -182,6 +182,7 @@ KNOWN_HISTORICAL_TEMPLATE_HASHES: dict[str, frozenset[str]] = {
     "tests/test_pq_auth.py": frozenset(
         {
             "27427be856f02eec35bfa3ee6265e3d9a2d28f068cd9e828a579048f247fd6cf",  # 8e8deaa9 hatchback/template/tests/test_pq_auth.py
+            "5cce3a8d2aa37b7abb1c62a3864fbde78667df06f9b0d72e622a3e5bbb949bb0",  # 3e986a65 hatchback/template/tests/test_pq_auth.py
         }
     ),
     "tests/test_security.py": frozenset(

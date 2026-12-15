@@ -14,7 +14,10 @@ import pytest
 
 from hatchback import __version__
 from hatchback.commands import migrate_post_quantum as mpq
-from hatchback.commands._pq_template_hashes import sha256_normalized
+from hatchback.commands._pq_template_hashes import (
+    KNOWN_HISTORICAL_TEMPLATE_HASHES,
+    sha256_normalized,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = REPO_ROOT / "hatchback" / "template"
@@ -552,5 +555,310 @@ def test_interactive_prompts_and_dirty_git_repo(tmp_path, capsys):
     assert report.exit_code == 2
     assert "uncommitted changes" in out.lower()
     assert "app/security/keys.py" in report.manual_merge_files
-    assert (proj / "app" / "security" / "keys.py").read_text(encoding="utf-8") == "# custom keys\n"
+    assert (proj / "app" / "security/keys.py").read_text(encoding="utf-8") == "# custom keys\n"
     assert (proj / "app" / "security" / "keys.py.hatchback-new").is_file()
+
+
+def test_phase_a_to_phase_b_cutover_runs_tests_and_is_idempotent(tmp_path, capsys):
+    strong = "super-strong-prod-secret-value-at-least-40-chars-xyz"
+    proj = _create_v0_3_0_project(tmp_path / "proj", with_git=False, secret_key=strong)
+    with (proj / ".env").open("a", encoding="utf-8") as f:
+        f.write("# user comment to preserve\nCUSTOM_FLAG=keep-me\n")
+
+    # Phase A: configures HS256 + legacy compat, Step 10 pytest passes hermetically
+    report_a = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj,
+            yes=True,
+            phase="a",
+            skip_pip_upgrade=True,
+            skip_install=True,
+            skip_verify=True,
+        )
+    )
+    out_a = capsys.readouterr().out
+    assert report_a.exit_code == 0
+    assert next(s for s in report_a.steps if s.number == 10).status == "automated"
+    assert "old hs256 tokens keep working" in out_a.lower()
+    env_a = (proj / ".env").read_text(encoding="utf-8")
+    assert "AUTH_TOKEN_ALGORITHM=HS256\n" in env_a
+    assert "AUTH_ACCEPT_LEGACY_HS256_TOKENS=true\n" in env_a
+
+    # Phase B after Phase A: switches AUTH_TOKEN_ALGORITHM -> EdDSA+ML-DSA-65 and legacy -> false
+    report_b = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj,
+            yes=True,
+            phase="b",
+            key_format="files",
+            skip_pip_upgrade=True,
+            skip_install=True,
+        )
+    )
+    out_b = capsys.readouterr().out
+    assert report_b.exit_code == 0
+    assert report_b.backup_dir is not None
+    assert "AUTH_TOKEN_ALGORITHM=HS256\n" in (report_b.backup_dir / ".env").read_text(
+        encoding="utf-8"
+    )
+
+    env_b = (proj / ".env").read_text(encoding="utf-8")
+    assert "AUTH_TOKEN_ALGORITHM=EdDSA+ML-DSA-65\n" in env_b
+    assert "AUTH_TOKEN_ALGORITHM=HS256" not in env_b
+    assert "AUTH_ACCEPT_LEGACY_HS256_TOKENS=false\n" in env_b
+    assert "AUTH_ACCEPT_LEGACY_HS256_TOKENS=true" not in env_b
+    assert "PQ_SIGNING_KEY_PATH=keys/pq_private.json\n" in env_b
+    assert "PQ_PUBLIC_KEY_PATH=keys/pq_public.json\n" in env_b
+    assert "# user comment to preserve\n" in env_b
+    assert "CUSTOM_FLAG=keep-me\n" in env_b
+    assert "DATABASE_NAME=boilerplate_db\n" in env_b
+    assert f"SECRET_KEY={strong}\n" in env_b
+
+    assert next(s for s in report_b.steps if s.number == 10).status == "automated"
+    assert next(s for s in report_b.steps if s.number == 13).status == "automated"
+    assert "cutover applied" in out_b.lower()
+    assert "log in again" in out_b.lower()
+    assert "401" in out_b
+
+    # Second Phase B run is strictly idempotent
+    snap_before = _snapshot_tree(proj)
+    report_b2 = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj,
+            yes=True,
+            phase="b",
+            key_format="files",
+            skip_pip_upgrade=True,
+            skip_install=True,
+            skip_tests=True,
+            skip_verify=True,
+        )
+    )
+    assert report_b2.exit_code == 0
+    assert report_b2.backup_dir is None
+    assert _snapshot_tree(proj) == snap_before
+
+
+def test_phase_b_cutover_interactive_dry_run_and_custom_algorithm(tmp_path, capsys):
+    strong = "super-strong-prod-secret-value-at-least-40-chars-xyz"
+    proj = _create_v0_3_0_project(tmp_path / "proj_int", secret_key=strong)
+    mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj,
+            yes=True,
+            phase="a",
+            skip_pip_upgrade=True,
+            skip_install=True,
+            skip_tests=True,
+            skip_verify=True,
+        )
+    )
+    capsys.readouterr()
+
+    # Dry-run shows planned cutover without changing .env
+    env_before_dry = (proj / ".env").read_text(encoding="utf-8")
+    report_dry = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj,
+            yes=True,
+            dry_run=True,
+            phase="b",
+            key_format="files",
+            skip_pip_upgrade=True,
+        )
+    )
+    out_dry = capsys.readouterr().out
+    assert report_dry.exit_code == 0
+    assert (proj / ".env").read_text(encoding="utf-8") == env_before_dry
+    assert "would switch" in out_dry.lower()
+    assert "eddsa+ml-dsa-65" in out_dry.lower()
+
+    # Interactive decline leaves HS256 in .env and marks Step 8 partial
+    with (
+        patch.object(mpq.Prompt, "ask", side_effect=["b", "files"]),
+        patch.object(mpq.Confirm, "ask", side_effect=[False, False, False]),
+    ):
+        report_decline = mpq.run_migration(
+            mpq.MigrationConfig(
+                project_dir=proj,
+                yes=False,
+                skip_tests=True,
+                skip_verify=True,
+            )
+        )
+    out_decline = capsys.readouterr().out
+    assert report_decline.exit_code == 0
+    assert "AUTH_TOKEN_ALGORITHM=HS256\n" in (proj / ".env").read_text(encoding="utf-8")
+    assert next(s for s in report_decline.steps if s.number == 8).status == "partial"
+    assert "declined" in out_decline.lower()
+
+    # Interactive accept switches HS256 -> EdDSA+ML-DSA-65
+    with (
+        patch.object(mpq.Prompt, "ask", side_effect=["b", "files"]),
+        patch.object(mpq.Confirm, "ask", side_effect=[False, False, True]),
+    ):
+        report_accept = mpq.run_migration(
+            mpq.MigrationConfig(
+                project_dir=proj,
+                yes=False,
+                skip_tests=True,
+                skip_verify=True,
+            )
+        )
+    assert report_accept.exit_code == 0
+    env_after_accept = (proj / ".env").read_text(encoding="utf-8")
+    assert "AUTH_TOKEN_ALGORITHM=EdDSA+ML-DSA-65\n" in env_after_accept
+    assert "AUTH_ACCEPT_LEGACY_HS256_TOKENS=false\n" in env_after_accept
+
+    # Custom algorithm (not HS256, not PQ) is preserved with warning
+    proj_custom = _create_v0_3_0_project(tmp_path / "proj_custom", secret_key=strong)
+    with (proj_custom / ".env").open("a", encoding="utf-8") as f:
+        f.write("AUTH_TOKEN_ALGORITHM=RS256\n")
+    report_custom = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj_custom,
+            yes=True,
+            phase="b",
+            key_format="files",
+            skip_pip_upgrade=True,
+            skip_install=True,
+            skip_tests=True,
+            skip_verify=True,
+        )
+    )
+    out_custom = capsys.readouterr().out
+    assert "AUTH_TOKEN_ALGORITHM=RS256\n" in (proj_custom / ".env").read_text(encoding="utf-8")
+    assert next(s for s in report_custom.steps if s.number == 8).status == "partial"
+    assert "custom" in out_custom.lower()
+
+    # Pure ML-DSA-65 is preserved cleanly without warning
+    proj_mldsa = _create_v0_3_0_project(tmp_path / "proj_mldsa", secret_key=strong)
+    with (proj_mldsa / ".env").open("a", encoding="utf-8") as f:
+        f.write("AUTH_TOKEN_ALGORITHM=ML-DSA-65\n")
+    report_mldsa = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj_mldsa,
+            yes=True,
+            phase="b",
+            key_format="files",
+            skip_pip_upgrade=True,
+            skip_install=True,
+            skip_tests=True,
+            skip_verify=True,
+        )
+    )
+    assert "AUTH_TOKEN_ALGORITHM=ML-DSA-65\n" in (proj_mldsa / ".env").read_text(encoding="utf-8")
+    assert next(s for s in report_mldsa.steps if s.number == 8).status == "automated"
+
+
+def test_dry_run_summary_wording_and_conflict_preview(tmp_path, capsys):
+    proj = _create_v0_3_0_project(tmp_path / "proj_dry", with_git=True)
+    (proj / "app" / "main.py").write_text("# custom main\n", encoding="utf-8")
+
+    report = mpq.run_migration(
+        mpq.MigrationConfig(
+            project_dir=proj,
+            yes=True,
+            dry_run=True,
+            phase="b",
+            key_format="files",
+            skip_pip_upgrade=True,
+        )
+    )
+    out = capsys.readouterr().out
+    assert report.exit_code == 2
+    assert not (proj / "app" / "main.py.hatchback-new").exists()
+    assert "Done (Auto)" not in out
+    assert "Partial / Needs Action" not in out
+    assert "Nothing was committed" not in out
+    assert "Would do (Auto)" in out
+    assert "Manual Merge Would Be Required (Dry-run)" in out
+    assert "would NOT be overwritten" in out
+    assert "no files, git state, backups, or keys were modified" in out
+
+
+def test_historical_v0_4_0_test_hashes_are_recognized():
+    assert (
+        "01dbb41ff5f1532912d7e5cb841e8fc0a252b955e75b59642ef0f1191922467e"
+        in KNOWN_HISTORICAL_TEMPLATE_HASHES["tests/conftest.py"]
+    )
+    assert (
+        "27427be856f02eec35bfa3ee6265e3d9a2d28f068cd9e828a579048f247fd6cf"
+        in KNOWN_HISTORICAL_TEMPLATE_HASHES["tests/test_pq_auth.py"]
+    )
+    assert (
+        "5cce3a8d2aa37b7abb1c62a3864fbde78667df06f9b0d72e622a3e5bbb949bb0"
+        in KNOWN_HISTORICAL_TEMPLATE_HASHES["tests/test_pq_auth.py"]
+    )
+    assert (
+        "efdca215ea52d80782434844e0d6735af6e6018cb3d0a159acca19f154860bd6"
+        in KNOWN_HISTORICAL_TEMPLATE_HASHES["tests/test_security.py"]
+    )
+
+
+def test_step_3_reexecs_when_pip_upgrade_changes_version(tmp_path, capsys):
+    proj = _create_v0_3_0_project(tmp_path / "proj_reexec")
+    backup = mpq.BackupManager(proj)
+    cfg = mpq.MigrationConfig(
+        project_dir=proj,
+        yes=False,
+        phase="b",
+        key_format="files",
+        skip_install=True,
+        skip_tests=True,
+        skip_verify=True,
+    )
+
+    with (
+        patch.object(mpq.Confirm, "ask", return_value=True),
+        patch.object(mpq, "_get_installed_hatchback_version", side_effect=["0.4.0", "0.4.1"]),
+        patch.object(
+            mpq.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(args=[], returncode=0),
+        ),
+        patch.object(mpq.os, "execv") as mock_execv,
+    ):
+        res = mpq._step_3_upgrade_skills(cfg, backup, phase="b", key_format="files")
+
+    out = capsys.readouterr().out
+    assert "0.4.0 -> 0.4.1" in out
+    assert "restarting command" in out.lower()
+    assert res.status == "automated"
+    mock_execv.assert_called_once()
+    exe, argv = mock_execv.call_args[0]
+    assert exe == sys.executable
+    assert argv[:4] == [sys.executable, "-m", "hatchback", "migrate-post-quantum"]
+    assert "--skip-pip-upgrade" in argv
+    assert "--skip-git" in argv
+    assert "--phase" in argv and argv[argv.index("--phase") + 1] == "b"
+    assert "--key-format" in argv and argv[argv.index("--key-format") + 1] == "files"
+    assert "--project-dir" in argv and argv[argv.index("--project-dir") + 1] == str(proj)
+
+    # When version did not change, os.execv is NOT called and skills sync continues
+    with (
+        patch.object(mpq.Confirm, "ask", return_value=True),
+        patch.object(mpq, "_get_installed_hatchback_version", side_effect=["0.4.1", "0.4.1"]),
+        patch.object(
+            mpq.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(args=[], returncode=0),
+        ),
+        patch.object(mpq.os, "execv") as mock_execv_same,
+    ):
+        res_same = mpq._step_3_upgrade_skills(cfg, backup, phase="b", key_format="files")
+    mock_execv_same.assert_not_called()
+    assert res_same.status == "automated"
+    assert (proj / ".github" / "skills" / "hatchback" / "SKILL.md").is_file()
+
+
+def test_python_m_hatchback_version():
+    proc = subprocess.run(
+        [sys.executable, "-m", "hatchback", "--version"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert __version__ in proc.stdout
