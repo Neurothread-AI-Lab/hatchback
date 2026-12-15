@@ -1,8 +1,10 @@
 import filecmp
 import os
 import shutil
+from pathlib import Path
 
 from ..utils import console
+from .migrate_post_quantum import has_unpinned_sqlalchemy_in_requirements
 
 # Files that are safe to sync from the template into existing projects.
 # These are "infrastructure" files managed by hatchback, not user code.
@@ -95,6 +97,13 @@ def handle_upgrade(args):
     else:
         total = len(added) + len(updated)
         console.print(f"\n[bold green]✅ Upgrade complete — {total} file(s) synced.[/bold green]")
+
+    if has_unpinned_sqlalchemy_in_requirements(Path(target_dir)):
+        console.print(
+            "[yellow]Warning: requirements.txt has an unpinned 'sqlalchemy' entry; "
+            "pin 'sqlalchemy>=2.0,<2.1' to avoid SQLAlchemy 2.1 requiring 'psycopg' "
+            "instead of 'psycopg2-binary'.[/yellow]"
+        )
 
 
 def _sync_directory(src_dir, dst_dir, rel_base, added, updated, skipped):
