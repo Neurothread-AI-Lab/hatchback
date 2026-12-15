@@ -288,6 +288,10 @@ my_project/
 | `hbk upgrade`                  | Sync latest skills and infra files                                               |
 | `hbk test`                     | Run the test suite                                                               |
 
+## 📋 Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md) for full release history, security fixes, and breaking changes.
+
 ## 🗺️ Roadmap
 
 Track upcoming features and the catalogue of optional modules (Stripe✓, Docker✓, OAuth, S3, Celery, Sentry and more) in [ROADMAP.md](./ROADMAP.md). Contributions welcome &mdash; every module is a good first PR.
