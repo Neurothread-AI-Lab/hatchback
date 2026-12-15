@@ -172,14 +172,13 @@ hbk migrate apply
 
 ## Migrating an existing generated project to async
 
-If you generated a project before Hatchback switched to SQLAlchemy 2.x async, review these breaking changes before upgrading:
+Projects generated with Hatchback now use **Async SQLAlchemy 2.x** (`create_async_engine`, `async_sessionmaker`, `AsyncSession`, `asyncpg`, and `aiosqlite` for tests). Key breaking changes when upgrading an older generated project:
 
-- **Sync `Session` -> `AsyncSession`**: `app/config/database.py` now exports `engine` (`create_async_engine`), `AsyncSessionLocal` (`async_sessionmaker(..., expire_on_commit=False)`), and `async def get_db()`. `app/main.py` calls `await engine.dispose()` on shutdown.
-- **URL Scheme & Drivers**: `requirements.txt` and `pyproject.toml` replace `psycopg2-binary` and `sqlalchemy-utils` with `sqlalchemy[asyncio]>=2.0.0`, `asyncpg`, `aiosqlite`, and `pytest-asyncio`. Production PostgreSQL URLs use `postgresql+asyncpg://`; plain `postgresql://` or `postgres://` `DATABASE_URL` values are normalized automatically.
-- **Awaitable Repositories, Services & Routes**: `BaseRepository`, domain repositories, services, and route handlers are now `async def` and use SQLAlchemy 2.0 `select(...)` + `await session.execute(...)` / `commit()` / `refresh()` / `delete()`. All callers must `await` repository and service methods.
-- **Eager Relationship Loading**: `expire_on_commit=False` and `lazy="selectin"` / `selectinload(...)` (e.g. `User.tenant`, `Subscription.plan`) prevent `MissingGreenlet` errors during async attribute access.
-- **Alembic & Seeding**: `alembic/env.py` uses `async_engine_from_config` + `connection.run_sync(...)`, and `seed.py` executes asynchronously via `asyncio.run(seed())`.
-- **Tests**: `tests/conftest.py` uses `pytest-asyncio`, `sqlite+aiosqlite`, and `httpx.AsyncClient` with `ASGITransport(app=app)` instead of synchronous `TestClient`.
+- **Drivers & URLs**: Replaces `psycopg2-binary` and `sqlalchemy-utils` with `sqlalchemy[asyncio]>=2.0.0`, `asyncpg`, `aiosqlite`, and `pytest-asyncio`; `app/config/settings.py` normalizes `DATABASE_URL` schemes to `postgresql+asyncpg://` / `sqlite+aiosqlite://`.
+- **Async ORM & Call Stack**: `AsyncSession` (`expire_on_commit=False`), `async def` repositories/services/routes using SQLAlchemy 2.0 `select(...)`, `lazy="selectin"` / `selectinload(...)` on accessed relationships, and `await engine.dispose()` on shutdown.
+- **Tooling & Tests**: Async `alembic/env.py` (`connection.run_sync`) and `seed.py` (`asyncio.run`), plus `pytest-asyncio` + `httpx.AsyncClient` (`ASGITransport(app=app)`) in `tests/conftest.py`.
+
+Follow the full step-by-step migration guide in [docs/upgrading/async-sqlalchemy.md](../../docs/upgrading/async-sqlalchemy.md) *(if upgrading from a pre-post-quantum-auth project, apply the post-quantum auth upgrade guide first — see the ordering note in the guide)*.
 
 ## Project Structure
 
