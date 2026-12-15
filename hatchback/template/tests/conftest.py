@@ -27,6 +27,41 @@ engine = create_engine(
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 @pytest.fixture(autouse=True)
+def isolate_auth_env(monkeypatch):
+    """Neutralize ambient auth/PQ env vars (e.g. from .env) so every test is hermetic."""
+    for var in (
+        "AUTH_TOKEN_ALGORITHM",
+        "ALGORITHM",
+        "AUTH_TOKEN_ISSUER",
+        "AUTH_TOKEN_AUDIENCE",
+        "AUTH_TOKEN_LEEWAY_SECONDS",
+        "AUTH_ACCEPT_LEGACY_HS256_TOKENS",
+        "ACCESS_TOKEN_EXPIRE_MINUTES",
+        "RESET_TOKEN_EXPIRE_MINUTES",
+        "PQ_SIGNING_KEY_PATH",
+        "PQ_PUBLIC_KEY_PATH",
+        "PQ_VERIFY_KEYS_PATH",
+        "PQ_SIGNING_KEY_B64",
+        "PQ_PUBLIC_KEY_B64",
+        "PQ_VERIFY_KEYS_B64",
+        "PQ_KEY_ID",
+        "ALLOW_EPHEMERAL_PQ_KEYS",
+        "ENVIRONMENT",
+        "FASTAPI_ENV",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-pytest-only-32plus-chars")
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://localhost:5173,http://localhost:8000",
+    )
+    reset_token_manager_cache()
+    yield
+    reset_token_manager_cache()
+
+
+@pytest.fixture(autouse=True)
 def reset_rate_limiter():
     """Reset in-memory rate limiter storage before and after each test."""
     limiter._storage.reset()

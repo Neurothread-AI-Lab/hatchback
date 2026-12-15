@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+### Added
+
+- **`hbk migrate-post-quantum` CLI command** (`hatchback/commands/migrate_post_quantum.py`): automates migrating existing pre-0.4.0 Hatchback projects to hybrid post-quantum (`EdDSA+ML-DSA-65`) authentication and PR #4 security hardening across all 13 guide steps:
+  - Git branch/tag backup (`chore/upgrade-pq-auth` / `pre-pq-auth-upgrade`), lazy timestamped `.hatchback-backup/` backups (`.env` saved with mode `0600`), and `pg_dump` recommendation.
+  - Python `>= 3.10` check, optional `pip install --upgrade hatchback` with automatic process re-exec (`python -m hatchback` via `hatchback/__main__.py`) when the installed version changes, skill sync (`hbk upgrade` equivalent), `requirements.txt` / `pyproject.toml` dependency update (`python-jose[cryptography]` -> `cryptography>=48.0.0`), and `mldsa` import verification.
+  - Safe historical-template hash matching (`hatchback/commands/_pq_template_hashes.py`): unmodified pre-0.4.0 and 0.4.0 template files (including optional Stripe and Docker files when present) are upgraded cleanly, already-migrated files are skipped idempotently, and user-customized files are never overwritten (written as `<file>.hatchback-new` with ready-to-run `diff -u` instructions).
+  - Idempotent `.gitignore` / `.dockerignore` secret exclusions, non-destructive `.env` / `.env.example` updates, two-phase rollout support (`--phase a` HS256 legacy compat vs `--phase b` `EdDSA+ML-DSA-65` cutover, including backing up and switching `.env` from Phase A's `AUTH_TOKEN_ALGORITHM=HS256` / `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` to `EdDSA+ML-DSA-65` / `false` while preserving custom algorithms), and key generation (`--key-format files|env` with restrictive `0600` `.env.pq.generated` output and zero private-key stdout logging).
+  - Hermetic test suite merge + `APP_ENV=test pytest -q` run, client/proxy header checklist with Nginx config detection, and clean-environment production fail-fast verification.
+  - Full dry-run (`--dry-run` with explicit dry-run summary labels and zero side effects), non-interactive (`--yes`/`-y`), and granular skip flags (`--skip-git`, `--skip-pip-upgrade`, `--skip-install`, `--skip-tests`, `--skip-verify`).
+- Offline test suite (`tests/test_migrate_post_quantum.py` + `tests/fixtures/v0_3_0_snapshot.json`) covering dry-run wording, full Phase B and Phase A -> Phase B cutover migrations, idempotency, conflict `.hatchback-new` handling, `files` vs `env` key formats, private-key redaction, interactive prompts, Step 3 re-exec after `pip` upgrade, and CLI registration.
+
+### Changed
+
+- Updated documentation ([README.md](README.md), [docs/upgrading/post-quantum-auth.md](docs/upgrading/post-quantum-auth.md), template `README.md`, and `hatchback` agent skill) and the [hatchback.dev](https://hatchback.dev) landing page (`web/index.html`, `web/style.css`) for v0.4.1 and `hbk migrate-post-quantum`.
+
+### Fixed
+
+- Phase B `.env` cutover after Phase A (`hatchback/commands/migrate_post_quantum.py`): `--phase b` now detects Phase A's `AUTH_TOKEN_ALGORITHM=HS256` in `.env`, prompts for confirmation (auto-accepted with `--yes`, previewed in `--dry-run`), backs up `.env`, switches `AUTH_TOKEN_ALGORITHM` to `EdDSA+ML-DSA-65` and `AUTH_ACCEPT_LEGACY_HS256_TOKENS` to `false` (preserving comments, ordering, and custom algorithms), and prints clear cutover guidance.
+- Hermetic template tests (`hatchback/template/tests/conftest.py`, `hatchback/template/tests/test_pq_auth.py`, `hatchback/template/tests/test_security.py`): added an autouse `isolate_auth_env` fixture neutralizing ambient `.env` auth/PQ variables (`AUTH_*`, `PQ_*`, `ALLOW_EPHEMERAL_PQ_KEYS`, `CORS_ORIGINS`), set `AUTH_TOKEN_ALGORITHM=EdDSA+ML-DSA-65` explicitly in `test_startup_fail_fast_and_config_error_not_swallowed`, and retained v0.4.0 template test hashes in `hatchback/commands/_pq_template_hashes.py` so previously migrated projects upgrade cleanly.
+- Dry-run summary labels (`hatchback/commands/migrate_post_quantum.py`): `--dry-run` now labels steps `Would do (Auto)` / `Would need action` / `Skipped (Dry-run)` instead of `Done (Auto)` / `Partial / Needs Action` and uses dry-run wording in the footer and panels.
+- Step 3 self-reload (`hatchback/commands/migrate_post_quantum.py`, `hatchback/__main__.py`): when an interactive `pip install --upgrade hatchback` changes the installed version, the CLI prints a notice and re-execs `python -m hatchback migrate-post-quantum` with `--skip-pip-upgrade --skip-git` so the newly installed code and templates take effect.
+
 ## [0.4.0] - 2026-12-15
 
 ### Breaking changes / Upgrade notes
@@ -89,7 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 For earlier releases (v0.1.x), see [GitHub Releases](https://github.com/Neurothread-AI-Lab/hatchback/releases).
 
-[Unreleased]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.1.11...v0.2.0

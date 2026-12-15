@@ -7,6 +7,7 @@ from .commands.make import handle_make
 from .commands.remove import handle_remove
 from .commands.add import handle_add
 from .commands.upgrade import handle_upgrade
+from .commands.migrate_post_quantum import handle_migrate_post_quantum
 from .commands.seed import handle_seed
 from .commands.test import handle_test
 from .commands.inspect import handle_inspect
@@ -51,6 +52,10 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
 
   # Upgrade skills and infrastructure in an existing project
   hbk upgrade
+
+  # Migrate a pre-0.4.0 project to post-quantum hybrid auth (dry-run first)
+  hbk migrate-post-quantum --dry-run
+  hbk migrate-post-quantum --phase b --key-format files
 
   # Run tests
   hbk test
@@ -137,6 +142,69 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
         description="Update an existing project with the latest agent skills and infrastructure files from the installed version of Hatchback. Does not touch Docker files, user code, or config."
     )
 
+    migrate_pq_parser = subparsers.add_parser(
+        "migrate-post-quantum",
+        help="Migrate a pre-0.4.0 project to post-quantum hybrid auth & security fixes",
+        description=(
+            "Automate migrating an existing pre-0.4.0 Hatchback project to "
+            "hybrid EdDSA+ML-DSA-65 post-quantum auth and PR #4 security hardening. "
+            "Safely backs up modified files and writes *.hatchback-new for customized code."
+        ),
+    )
+    migrate_pq_parser.add_argument(
+        "--project-dir",
+        default=None,
+        help="Path to the Hatchback project root (default: current directory)",
+    )
+    migrate_pq_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Non-interactive mode (accept defaults: Phase B, --key-format files)",
+    )
+    migrate_pq_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview all actions without modifying files, backups, git, or keys",
+    )
+    migrate_pq_parser.add_argument(
+        "--phase",
+        choices=["a", "b", "A", "B"],
+        default=None,
+        help="Rollout phase: 'a' (HS256 legacy compat) or 'b' (EdDSA+ML-DSA-65 cutover)",
+    )
+    migrate_pq_parser.add_argument(
+        "--key-format",
+        choices=["files", "env"],
+        default=None,
+        help="Post-quantum key output format for Phase B: 'files' (keys/*.json) or 'env' (.env.pq.generated)",
+    )
+    migrate_pq_parser.add_argument(
+        "--skip-git",
+        action="store_true",
+        help="Skip creating git tag/branch backup",
+    )
+    migrate_pq_parser.add_argument(
+        "--skip-pip-upgrade",
+        action="store_true",
+        help="Skip prompting to run 'pip install --upgrade hatchback'",
+    )
+    migrate_pq_parser.add_argument(
+        "--skip-install",
+        action="store_true",
+        help="Skip uninstalling python-jose and reinstalling requirements",
+    )
+    migrate_pq_parser.add_argument(
+        "--skip-tests",
+        action="store_true",
+        help="Skip running 'APP_ENV=test pytest -q' after merging tests",
+    )
+    migrate_pq_parser.add_argument(
+        "--skip-verify",
+        action="store_true",
+        help="Skip production fail-fast startup verification",
+    )
+
     test_parser = subparsers.add_parser(
         "test", 
         help="Run tests using pytest",
@@ -153,6 +221,7 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
     elif args.command == "seed": handle_seed(args)
     elif args.command == "inspect": handle_inspect(args)
     elif args.command == "upgrade": handle_upgrade(args)
+    elif args.command == "migrate-post-quantum": handle_migrate_post_quantum(args)
     elif args.command == "test": handle_test(args)
     else:
         play_intro()
@@ -167,8 +236,9 @@ Examples (tip: 'hbk' is a shortcut for 'hatchback'):
         console.print("  [green]add[/green]       Install an optional module (stripe, docker, ...)")
         console.print("  [green]seed[/green]      Seed database with default data")
         console.print("  [green]inspect[/green]   Inspect existing DB and scaffold")
-        console.print("  [green]upgrade[/green]   Sync latest skills and infra files")
-        console.print("  [green]test[/green]      Run tests")
+        console.print("  [green]upgrade[/green]               Sync latest skills and infra files")
+        console.print("  [green]migrate-post-quantum[/green]  Migrate a pre-0.4.0 project to post-quantum auth")
+        console.print("  [green]test[/green]                  Run tests")
         console.print("\nRun 'hatchback [command] --help' for more information.")
 
 if __name__ == "__main__":

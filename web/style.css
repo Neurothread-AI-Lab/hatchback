@@ -1348,3 +1348,50 @@ section {
 .crypto-box .copied-tooltip.visible {
   opacity: 1;
 }
+
+/* ============================================
+   POST-QUANTUM MIGRATION CALLOUT
+   ============================================ */
+.pq-migrate-card {
+  background: var(--bg-card);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  padding: 2.2rem;
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.pq-migrate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.pq-pill {
+  font-family: var(--font-code);
+  font-size: 0.78rem;
+  color: var(--neon-cyan);
+  background: rgba(0, 255, 255, 0.08);
+  border: 1px solid rgba(0, 255, 255, 0.2);
+  border-radius: 999px;
+  padding: 4px 12px;
+}
+
+.pq-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+
+.hero-badge-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.hero-badge-link:hover {
+  border-color: var(--neon-cyan);
+  box-shadow: var(--glow-cyan);
+}

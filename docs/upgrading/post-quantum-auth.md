@@ -16,6 +16,7 @@ This guide walks you through upgrading an existing FastAPI project generated wit
 
 ## Table of Contents
 
+- [Automated Migration (`hbk migrate-post-quantum`)](#automated-migration-hbk-migrate-post-quantum)
 - [Who Needs This Guide](#who-needs-this-guide)
 - [Prerequisites](#prerequisites)
 - [Back Up First](#back-up-first)
@@ -35,6 +36,65 @@ This guide walks you through upgrading an existing FastAPI project generated wit
 
 ---
 
+## Automated Migration (`hbk migrate-post-quantum`)
+
+Starting with **Hatchback v0.4.1** ([hatchback.dev](https://hatchback.dev)), you can automate most of this upgrade with `hbk migrate-post-quantum`. It safely replaces unmodified pre-0.4.0 template files, backs up every modified file under `.hatchback-backup/`, and never overwrites user-customized code (writing `<file>.hatchback-new` alongside your file with a `diff -u` command instead).
+
+**Always preview with `--dry-run` first:**
+
+```bash
+pip install --upgrade hatchback
+
+# 1. Preview every change without modifying files, git, or keys
+hbk migrate-post-quantum --dry-run
+
+# 2. Interactive migration (prompts for Phase A/B and key format)
+hbk migrate-post-quantum
+
+# 3. Non-interactive Stage B cutover with local key files
+hbk migrate-post-quantum --yes --phase b --key-format files
+
+# 4. Non-interactive Stage A (HS256 legacy compatibility window)
+hbk migrate-post-quantum --yes --phase a
+```
+
+### Command Flags
+
+| Flag | Description |
+|---|---|
+| `--project-dir PATH` | Path to the Hatchback project root (default: current working directory). |
+| `-y`, `--yes` | Non-interactive mode (defaults to Phase B and `--key-format files`). |
+| `--dry-run` | Print what would change without modifying any files, backups, git, or keys. |
+| `--phase {a,b}` | Rollout phase: `a` (`HS256` + `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true`) or `b` (`EdDSA+ML-DSA-65`). |
+| `--key-format {files,env}` | Phase B key output: `files` (`keys/pq_*.json`) or `env` (mode `0600` `.env.pq.generated`). |
+| `--skip-git` | Skip creating git tag `pre-pq-auth-upgrade` and branch `chore/upgrade-pq-auth`. |
+| `--skip-pip-upgrade` | Skip prompting to run `pip install --upgrade hatchback`. |
+| `--skip-install` | Skip uninstalling `python-jose` and reinstalling `requirements.txt`. |
+| `--skip-tests` | Skip running `APP_ENV=test pytest -q`. |
+| `--skip-verify` | Skip the clean-environment `APP_ENV=production` fail-fast check. |
+
+### What Is Automated vs. Manual (Mapped to Guide Steps)
+
+| Step | Automation Level | Guide Section | What `hbk migrate-post-quantum` Does |
+|---|---|---|---|
+| **1. Back up** | Partial | [Back Up First](#back-up-first) | Offers/creates git tag `pre-pq-auth-upgrade` & branch `chore/upgrade-pq-auth`; backs up modified files (`.env` at `0600`) to `.hatchback-backup/`; prints `pg_dump` command (never executes it). |
+| **2. Python `>= 3.10`** | Automated | [Prerequisites](#prerequisites) | Verifies current and project `venv` Python `>= 3.10`; fails fast otherwise. |
+| **3. CLI & Skills sync** | Automated | [Who Needs This Guide](#who-needs-this-guide) | Uses installed `hatchback` templates (re-execing automatically if an interactive `pip install --upgrade hatchback` changes the installed version) and syncs `.github/skills/` (including Stripe skill if present). |
+| **4. Dependencies** | Automated | [Step 1](#step-1-update-dependencies) | Replaces `python-jose[cryptography]` with `cryptography>=48.0.0` in `requirements.txt` & `pyproject.toml`, reinstalls (unless `--skip-install`), and verifies `mldsa` import. |
+| **5. `app/security/`** | Automated | [Step 4](#step-4-files-to-copy-or-adapt) | Copies `app/security/{__init__,keys,tokens}.py` (prompts or emits `.hatchback-new` if a differing file already exists). |
+| **6. App & Optional files** | Automated / Safe `.hatchback-new` | [Step 4](#step-4-files-to-copy-or-adapt) | Auto-upgrades unmodified historical template files (core + optional Stripe/Docker if present), skips already-migrated files, and writes `<file>.hatchback-new` + `diff -u` instructions for customized files. |
+| **7. Ignore files** | Automated | [Step 8](#step-8-docker-dockerignore-and-gitignore) | Idempotently appends `.env`, `.env.*`, `!.env.example`, `keys/`, `pq_private*.json`, `*.key`, `.hatchback-backup/` to `.gitignore` (and `.dockerignore` if present). |
+| **8. `.env` & `.env.example`** | Automated | [Step 2](#step-2-configure-settings--environment-variables) | Adds missing env vars per chosen phase without overwriting unrelated values; in `--phase b`, backs up `.env` and switches Phase A's `AUTH_TOKEN_ALGORITHM=HS256` / `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` to `EdDSA+ML-DSA-65` / `false` (confirming interactively or auto-accepting with `--yes`, while preserving custom algorithms); warns on unsafe `CORS_ORIGINS=*`. |
+| **9. Key generation** | Automated (Phase B) | [Step 3](#step-3-generate--store-post-quantum-keys) | Runs `python -m app.security.keys generate` (`keys/*.json` or `0600` `.env.pq.generated`) without overwriting existing keys or printing private key material. Skipped in Phase A. |
+| **10. Tests & `pytest`** | Automated / Safe `.hatchback-new` | [Verification & Testing](#verification--testing) | Safe-merges hermetic `tests/*` (isolated from `.env` auth settings) and runs `APP_ENV=test pytest -q` (unless `--skip-tests`). |
+| **11. Clients & Proxies** | Manual (Checklist) | [Step 7](#step-7-token-size--reverse-proxy--client-implications) | Prints cookie/header checklist (`~5 KB` tokens, `>= 8–16 KB` proxy headers) and warns if project Nginx configs omit `large_client_header_buffers`. |
+| **12. Two-phase rollout** | Partial / Guidance | [Step 5](#step-5-zero-downtime-rollout-plan) | Validates `SECRET_KEY >= 32` chars in Phase A (never prints or invents secrets) and prints Stage A -> Stage B cutover instructions. |
+| **13. Production fail-fast** | Automated (Phase B) | [Verification & Testing](#verification--testing) | Verifies `APP_ENV=production` without PQ keys exits non-zero with `TokenConfigurationError` (unless `--skip-verify`). |
+
+> **Exit codes:** `0` = complete, `1` = prerequisite/runtime error, `2` = automated steps finished with one or more `*.hatchback-new` files awaiting manual merge. All manual steps below remain available as the complete fallback and reference.
+
+---
+
 ## Who Needs This Guide
 
 You need this guide if your project was generated with `hbk init` / `hatchback init` **before** commits `9793792` (PR #4) and `8e8deaa` (PR #3), and any of the following are true in your codebase:
@@ -44,7 +104,7 @@ You need this guide if your project was generated with `hbk init` / `hatchback i
 - `app/main.py` sets `origins = ["*"]` and does not call `get_token_manager()` inside `lifespan`.
 - `app/routes/auth.py` passes `user.role` during `POST /auth/register`, or `app/routes/tenant.py` allows any authenticated user to call `GET /tenants` or `POST /tenants`.
 
-> **Note on `hbk upgrade`:** Running `pip install --upgrade hatchback && hbk upgrade` updates the CLI and syncs `.github/skills/` inside your project, **but it intentionally skips** `app/`, `tests/`, `.env`, `.env.example`, `.gitignore`, `requirements.txt`, `pyproject.toml`, and Docker files so your application code is never overwritten. That is why the code and configuration steps below are applied manually.
+> **Note on `hbk upgrade` vs `hbk migrate-post-quantum`:** Running `pip install --upgrade hatchback && hbk upgrade` updates the CLI and syncs `.github/skills/` inside your project, **but it intentionally skips** `app/`, `tests/`, `.env`, `.env.example`, `.gitignore`, `requirements.txt`, `pyproject.toml`, and Docker files so your application code is never overwritten. Use [`hbk migrate-post-quantum`](#automated-migration-hbk-migrate-post-quantum) to automate migrating those files safely, or follow the manual steps below as a fallback.
 
 ---
 
@@ -377,7 +437,7 @@ Use the table below to copy new files and merge changes into existing files:
 | `.dockerignore` | **Optional (Docker)** | Ignore `.env.*`, `!.env.example`, `keys/`, `*.key`, `pq_private*.json`. |
 | `.gitignore` | **Merge** | Add `.env`, `.env.*`, `!.env.example`, `keys/`, `pq_private*.json`, `*.key` (plus standard Python/cache ignores). |
 | `.env.example`, `requirements.txt`, `pyproject.toml` | **Merge** | Add new env vars, replace `python-jose[cryptography]` with `cryptography>=48.0.0`, add Ruff/project metadata. |
-| `tests/conftest.py` | **Merge** | Set `os.environ.setdefault("APP_ENV", "test")`, strong `SECRET_KEY`, explicit `CORS_ORIGINS`, and call `reset_token_manager_cache()` and `limiter._storage.reset()` around `client` fixture. |
+| `tests/conftest.py` | **Merge** | Set `os.environ.setdefault("APP_ENV", "test")`, strong `SECRET_KEY`, explicit `CORS_ORIGINS`, add an autouse `isolate_auth_env` fixture neutralizing ambient `.env` auth/PQ variables, and call `reset_token_manager_cache()` and `limiter._storage.reset()` around `client` fixture. |
 | `tests/test_pq_auth.py`, `tests/test_security.py`, `tests/test_tenants.py` | **Copy / Merge** | Copy `test_pq_auth.py` and `test_security.py`; merge new tenant RBAC/lookup/pagination tests in `test_tenants.py`. |
 | `tests/test_auth_recovery.py`, `tests/test_users.py` | **Merge** | Use `create_password_reset_token(user_id)` in `test_auth_recovery.py`; clean up `dependency_overrides` safely in `test_users.py`. |
 | `.github/skills/` | **Sync via CLI** | Run `pip install --upgrade hatchback && hbk upgrade` to sync updated `hatchback` and `stripe` agent skills. *(Note: `hbk init` updates in PR #3/#4 only affect newly initialized projects.)* |

@@ -91,7 +91,7 @@ Hatchback signs native access and password-reset tokens using **hybrid post-quan
 - **Token Size & Transport**: `EdDSA+ML-DSA-65` tokens are **~4,991 chars (~5.0 KB)** (`ML-DSA-65` **~4,903 chars**, `HS256` **~480 chars**). Because PQ tokens **exceed RFC 6265's 4,096-byte browser cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always pass them via the `Authorization: Bearer <token>` header—never in cookies—and configure reverse proxies for >= 8 KB headers (e.g. Nginx `large_client_header_buffers`).
 - **Password Hashing**: Passwords continue to use **bcrypt** (Blowfish-based Eksblowfish). Shor's algorithm threatens asymmetric factoring/discrete-log schemes, not symmetric/hash-based password stretching; Grover's algorithm provides at most a quadratic offline brute-force speedup, which is mitigated by bcrypt's work factor and password entropy.
 
-> Upgrading an older generated project? See Hatchback's [Post-Quantum Auth & Security Audit Upgrade Guide](https://github.com/Neurothread-AI-Lab/hatchback/blob/main/docs/upgrading/post-quantum-auth.md).
+> Upgrading an older generated project? Run `hbk migrate-post-quantum --dry-run` (from Hatchback v0.4.1+, [hatchback.dev](https://hatchback.dev)) or see Hatchback's [Post-Quantum Auth & Security Audit Upgrade Guide](https://github.com/Neurothread-AI-Lab/hatchback/blob/main/docs/upgrading/post-quantum-auth.md).
 
 ### Key Generation, Rotation & Configuration
 
