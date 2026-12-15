@@ -151,6 +151,8 @@ hbk upgrade
 
 This syncs new files (like agent skills) without touching your Docker config, user code, or environment files.
 
+> **Upgrading from a pre-PR #3 / PR #4 project?** `hbk upgrade` does not overwrite application code, dependencies, or `.env` files. Follow the [Post-Quantum Auth & Security Audit Upgrade Guide](./docs/upgrading/post-quantum-auth.md) to migrate existing projects step by step.
+
 ### 9. Run Tests
 
 Hatchback projects come with `pytest` configured.
@@ -262,7 +264,7 @@ my_project/
   - **Fail-closed startup**: `lifespan` validates token configuration at boot. Ephemeral keys are only generated when `APP_ENV` (or `ENVIRONMENT` / `FASTAPI_ENV`) is explicitly `development`, `dev`, `local`, `test`, or `testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`). Unset, `staging`, and `production` fail fast if signing/verification keys are missing.
   - **Zero-downtime key rotation**: Configure `PQ_VERIFY_KEYS_PATH` or `PQ_VERIFY_KEYS_B64` (JSON array of public key bundles) alongside your active signing key; tokens are dispatched strictly by header `kid` and `*_PATH` key files reload automatically when updated on disk.
   - **Token size & HTTP headers**: `EdDSA+ML-DSA-65` tokens are **~5.0 KB** (~4,991 chars; `ML-DSA-65` ~4,903 chars; `HS256` ~480 chars). Because PQ tokens **exceed the 4,096-byte RFC 6265 browser cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always send them in the `Authorization: Bearer <token>` header—never in cookies—and ensure reverse proxies allow >= 8 KB request headers.
-  - **Breaking HS256 migration**: Pre-PR #3 `HS256` tokens contained only user claims and `exp` (no `iat`/`iss`/`aud`/`type`), and upgrading without `.env` changes defaults to `EdDSA+ML-DSA-65`. Existing `HS256` deployments can migrate by setting `AUTH_TOKEN_ALGORITHM=HS256`, a strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; disable once pre-upgrade tokens expire).
+  - **Breaking HS256 migration**: Pre-PR #3 `HS256` tokens contained only user claims and `exp` (no `iat`/`iss`/`aud`/`type`), and upgrading without `.env` changes defaults to `EdDSA+ML-DSA-65`. Existing `HS256` deployments can migrate by setting `AUTH_TOKEN_ALGORITHM=HS256`, a strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; disable once pre-upgrade tokens expire). See the [Post-Quantum Auth & Security Audit Upgrade Guide](./docs/upgrading/post-quantum-auth.md) for the full zero-downtime rollout plan.
   - **Threat model**: Digital signatures are not subject to harvest-now-decrypt-later; PQ signing provides forward-safety of token authenticity against future cryptographically relevant quantum computers (CRQCs) and crypto-agility today. Pair with TLS 1.3 (and PQ key exchange at your proxy/CDN) for transport confidentiality.
 - **Password Hashing**: Uses **bcrypt** (symmetric/hash-based Eksblowfish, not threatened by Shor's algorithm) with constant-cost dummy-hash timing mitigation.
 - **Rate Limiting**: Built-in protection against brute-force attacks.
