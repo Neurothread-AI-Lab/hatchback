@@ -36,7 +36,7 @@ class User(Base):
     
     created_at = Column(DateTime, nullable=False, default=datetime.now)
 
-    tenant = relationship("Tenant", back_populates="users")
+    tenant = relationship("Tenant", back_populates="users", lazy="selectin")
 
     def __repr__(self):
         return f"<User(id={self.id}, username={self.username}, email={self.email}, role={self.role})>"

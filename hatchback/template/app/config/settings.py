@@ -138,3 +138,36 @@ def get_cors_origins() -> List[str]:
             )
         origins.append(f"{parsed.scheme.lower()}://{parsed.netloc.lower()}")
     return origins
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalize synchronous database URLs to their async SQLAlchemy 2.x driver."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("DATABASE_URL must be a non-empty string.")
+    cleaned = url.strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql+asyncpg://" + cleaned[len("postgres://"):]
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + cleaned[len("postgresql://"):]
+    if cleaned.startswith("postgresql+psycopg2://"):
+        return "postgresql+asyncpg://" + cleaned[len("postgresql+psycopg2://"):]
+    if cleaned.startswith("sqlite://") and not cleaned.startswith("sqlite+aiosqlite://"):
+        return "sqlite+aiosqlite://" + cleaned[len("sqlite://"):]
+    return cleaned
+
+
+def get_database_url(environ: Optional[Mapping[str, str]] = None) -> str:
+    """Return the async SQLAlchemy database URL from DATABASE_URL or DATABASE_* vars."""
+    env = os.environ if environ is None else environ
+    raw_url = env.get("DATABASE_URL")
+    if raw_url and raw_url.strip():
+        return normalize_database_url(raw_url)
+
+    db_user_name = env.get("DATABASE_USERNAME", "postgres")
+    db_password = env.get("DATABASE_PASSWORD", "postgres")
+    db_host = env.get("DATABASE_HOSTNAME", "localhost")
+    db_port = env.get("DATABASE_PORT", "5432")
+    db_name = env.get("DATABASE_NAME", "boilerplate_db")
+    return (
+        f"postgresql+asyncpg://{db_user_name}:{db_password}@{db_host}:{db_port}/{db_name}"
+    )

@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.database import get_db
 from app.models.user import User
@@ -13,18 +13,18 @@ from app.services.user import UserService
 
 security = HTTPBearer(auto_error=False)
 
-def get_auth_service(db: Session = Depends(get_db)) -> AuthService:
+def get_auth_service(db: AsyncSession = Depends(get_db)) -> AuthService:
     return AuthService(db)
 
-def get_tenant_service(db: Session = Depends(get_db)) -> TenantService:
+def get_tenant_service(db: AsyncSession = Depends(get_db)) -> TenantService:
     return TenantService(db)
 
-def get_user_service(db: Session = Depends(get_db)) -> UserService:
+def get_user_service(db: AsyncSession = Depends(get_db)) -> UserService:
     return UserService(db)
 
-def get_current_user(
+async def get_current_user(
     credentials=Depends(security),
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
 ):
     if not credentials:
         raise HTTPException(
@@ -63,7 +63,7 @@ def get_current_user(
         ) from exc
 
     user_service = UserService(db)
-    user = user_service.get_user_by_id_and_tenant(parsed_user_id, parsed_tenant_id)
+    user = await user_service.get_user_by_id_and_tenant(parsed_user_id, parsed_tenant_id)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

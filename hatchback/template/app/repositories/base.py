@@ -1,28 +1,44 @@
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 
 class BaseRepository:
-    def __init__(self, db: Session, model):
+    def __init__(self, db: AsyncSession, model):
         self.db = db
         self.model = model
 
-    def get_all(self, order_by=None, descending=True):
-        query = self.db.query(self.model)
-        return query.all()
+    async def get_all(
+        self,
+        skip: int = 0,
+        limit: int = 100,
+        order_by=None,
+        descending: bool = True,
+    ):
+        stmt = select(self.model)
+        if order_by is not None:
+            col = getattr(self.model, order_by) if isinstance(order_by, str) else order_by
+            stmt = stmt.order_by(col.desc() if descending else col.asc())
+        stmt = stmt.offset(skip).limit(limit)
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
 
-    def get_by_id(self, id):
-        return self.db.query(self.model).filter(self.model.id == id).first()
+    async def get_by_id(self, id):
+        result = await self.db.execute(select(self.model).where(self.model.id == id))
+        return result.scalars().first()
 
-    def create(self, obj):
+    async def create(self, obj):
+        if isinstance(obj, dict):
+            obj = self.model(**obj)
         self.db.add(obj)
-        self.db.commit()
-        self.db.refresh(obj)
+        await self.db.commit()
+        await self.db.refresh(obj)
         return obj
 
-    def update(self, id, obj_in):
-        db_obj = self.get_by_id(id)
+    async def update(self, id, obj_in):
+        db_obj = await self.get_by_id(id)
         if not db_obj:
             return None
-        
+
         obj_data = (
             obj_in
             if isinstance(obj_in, dict)
@@ -32,19 +48,19 @@ class BaseRepository:
                 else obj_in.dict(exclude_unset=True)
             )
         )
-        
+
         for field, value in obj_data.items():
             setattr(db_obj, field, value)
-            
+
         self.db.add(db_obj)
-        self.db.commit()
-        self.db.refresh(db_obj)
+        await self.db.commit()
+        await self.db.refresh(db_obj)
         return db_obj
 
-    def delete(self, id):
-        obj = self.get_by_id(id)
+    async def delete(self, id):
+        obj = await self.get_by_id(id)
         if obj:
-            self.db.delete(obj)
-            self.db.commit()
+            await self.db.delete(obj)
+            await self.db.commit()
             return True
         return False

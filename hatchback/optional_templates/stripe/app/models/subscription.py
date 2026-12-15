@@ -42,4 +42,4 @@ class Subscription(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
-    plan = relationship("Plan", back_populates="subscriptions")
+    plan = relationship("Plan", back_populates="subscriptions", lazy="selectin")

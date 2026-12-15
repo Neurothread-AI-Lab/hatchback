@@ -18,13 +18,14 @@ from app.models.tenant import Tenant
 from app.services.auth import AuthService
 
 
-def test_public_register_cannot_self_assign_admin_role(client, db_session):
+@pytest.mark.asyncio
+async def test_public_register_cannot_self_assign_admin_role(client, db_session):
     tenant = Tenant(name="Reg Tenant", subdomain="reg-tenant", is_active=True)
     db_session.add(tenant)
-    db_session.commit()
-    db_session.refresh(tenant)
+    await db_session.commit()
+    await db_session.refresh(tenant)
 
-    resp = client.post(
+    resp = await client.post(
         "/auth/register",
         json={
             "username": "attacker",
@@ -277,10 +278,11 @@ def test_cors_empty_env_blocks_localhost_origin(monkeypatch):
     assert "access-control-allow-origin" not in resp.headers
 
 
-def test_cors_headers_allow_configured_origin_and_block_unknown(client):
+@pytest.mark.asyncio
+async def test_cors_headers_allow_configured_origin_and_block_unknown(client):
     # Default allowed origin
     allowed_origin = "http://localhost:3000"
-    resp_allowed = client.get("/health", headers={"Origin": allowed_origin})
+    resp_allowed = await client.get("/health", headers={"Origin": allowed_origin})
     assert resp_allowed.status_code == 200
     assert resp_allowed.headers.get("access-control-allow-origin") == allowed_origin
     assert resp_allowed.headers.get("access-control-allow-credentials") == "true"
@@ -288,7 +290,7 @@ def test_cors_headers_allow_configured_origin_and_block_unknown(client):
 
     # Unknown origin must NOT be reflected
     unknown_origin = "https://evil.example.com"
-    resp_unknown = client.get("/health", headers={"Origin": unknown_origin})
+    resp_unknown = await client.get("/health", headers={"Origin": unknown_origin})
     assert resp_unknown.status_code == 200
     assert "access-control-allow-origin" not in resp_unknown.headers
 

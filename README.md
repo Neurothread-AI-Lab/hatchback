@@ -6,7 +6,7 @@ Hatchback is a powerful CLI tool designed to bootstrap and manage production-rea
 
 ## ✨ Features
 
-- **🚀 Production Ready**: SQLAlchemy 2.0, Pydantic v2, and Alembic pre-configured.
+- **🚀 Production Ready**: Async SQLAlchemy 2.0 (`asyncpg`), Pydantic v2, and async Alembic pre-configured.
 - **🛡️ Secure by Default**: Post-quantum hybrid (`EdDSA+ML-DSA-65`) token auth, rate limiting (SlowAPI), fail-fast key configuration, and non-root Docker containers.
 - **⚡ Blazing Fast**: Optional `uv` support for lightning-fast dependency management.
 - **🏗️ Clean Architecture**: Service-Repository pattern for maintainable code.
@@ -285,6 +285,16 @@ my_project/
 | `hbk inspect --url <db_url>`   | Inspect existing DB and generate models                                          |
 | `hbk upgrade`                  | Sync latest skills and infra files                                               |
 | `hbk test`                     | Run the test suite                                                               |
+
+## 🔄 Migrating an existing generated project to async
+
+Projects generated with Hatchback now use **Async SQLAlchemy 2.x** (`create_async_engine`, `async_sessionmaker`, `AsyncSession`, `asyncpg`, and `aiosqlite` for tests). Key breaking changes when upgrading an older generated project:
+
+- **Drivers & URLs**: Replaces `psycopg2-binary` and `sqlalchemy-utils` with `sqlalchemy[asyncio]>=2.0.0`, `asyncpg`, `aiosqlite`, and `pytest-asyncio`; `app/config/settings.py` normalizes `DATABASE_URL` schemes to `postgresql+asyncpg://` / `sqlite+aiosqlite://`.
+- **Async ORM & Call Stack**: `AsyncSession` (`expire_on_commit=False`), `async def` repositories/services/routes using SQLAlchemy 2.0 `select(...)`, `lazy="selectin"` / `selectinload(...)` on accessed relationships, and `await engine.dispose()` on shutdown.
+- **Tooling & Tests**: Async `alembic/env.py` (`connection.run_sync`) and `seed.py` (`asyncio.run`), plus `pytest-asyncio` + `httpx.AsyncClient` (`ASGITransport(app=app)`) in `tests/conftest.py`.
+
+👉 **Follow the full step-by-step guide in [docs/upgrading/async-sqlalchemy.md](./docs/upgrading/async-sqlalchemy.md)** *(if upgrading from a pre-post-quantum-auth project, apply `docs/upgrading/post-quantum-auth.md` first — see the ordering note in the guide)*.
 
 ## 🗺️ Roadmap
 

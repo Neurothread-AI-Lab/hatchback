@@ -1,14 +1,18 @@
+import pytest
+
 from app.dependencies import get_current_active_user
+from app.main import app
 from app.models.tenant import Tenant
 from app.models.user import User
 
 
-def test_get_users_admin(client, db_session):
+@pytest.mark.asyncio
+async def test_get_users_admin(client, db_session):
     # Create a tenant
     tenant = Tenant(name="Test Tenant", subdomain="test-tenant")
     db_session.add(tenant)
-    db_session.commit()
-    db_session.refresh(tenant)
+    await db_session.commit()
+    await db_session.refresh(tenant)
 
     # Create an admin user
     admin_user = User(
@@ -35,13 +39,13 @@ def test_get_users_admin(client, db_session):
         status="active",
     )
     db_session.add(regular_user)
-    db_session.commit()
+    await db_session.commit()
 
     try:
         # Override dependency to authenticate as admin
-        client.app.dependency_overrides[get_current_active_user] = lambda: admin_user
+        app.dependency_overrides[get_current_active_user] = lambda: admin_user
 
-        response = client.get("/users")
+        response = await client.get("/users")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 2
@@ -49,10 +53,10 @@ def test_get_users_admin(client, db_session):
         assert data[1]["email"] == "user@example.com"
 
         # Override dependency to authenticate as regular user
-        client.app.dependency_overrides[get_current_active_user] = lambda: regular_user
+        app.dependency_overrides[get_current_active_user] = lambda: regular_user
 
-        response = client.get("/users")
+        response = await client.get("/users")
         assert response.status_code == 403
     finally:
         # Clean up only our override
-        client.app.dependency_overrides.pop(get_current_active_user, None)
+        app.dependency_overrides.pop(get_current_active_user, None)

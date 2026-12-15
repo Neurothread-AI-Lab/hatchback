@@ -74,3 +74,31 @@ def test_handle_init_generates_secret_key_at_least_32_chars(tmp_path, monkeypatc
     assert len(secret_lines) == 1
     secret_value = secret_lines[0].split("=", 1)[1].strip()
     assert len(secret_value) >= 32
+
+
+def test_scaffold_resource_generates_async_files(tmp_path, monkeypatch):
+    import shutil
+    from hatchback.commands.make import scaffold_resource
+
+    proj_dir = tmp_path / "proj"
+    shutil.copytree(REPO_ROOT / "hatchback" / "template", proj_dir)
+    monkeypatch.chdir(proj_dir)
+
+    scaffold_resource("widget")
+
+    repo_text = (proj_dir / "app" / "repositories" / "widget.py").read_text(encoding="utf-8")
+    service_text = (proj_dir / "app" / "services" / "widget.py").read_text(encoding="utf-8")
+    route_text = (proj_dir / "app" / "routes" / "widget.py").read_text(encoding="utf-8")
+    test_text = (proj_dir / "tests" / "test_widgets.py").read_text(encoding="utf-8")
+
+    for text in (repo_text, service_text, route_text):
+        assert "AsyncSession" in text
+        assert "from sqlalchemy.orm import Session" not in text
+        assert "db.query(" not in text
+
+    assert "async def get(" in service_text
+    assert "await self.repo.get_by_id" in service_text
+    assert "async def read_all(" in route_text
+    assert "await service.get_all" in route_text
+    assert "@pytest.mark.asyncio" in test_text
+    assert "await client.get" in test_text

@@ -9,6 +9,15 @@ import shutil
 from sqlalchemy import create_engine, inspect
 from .make import scaffold_resource
 
+def _to_sync_db_url(url: str) -> str:
+    """Convert async SQLAlchemy driver URLs back to sync equivalents for sqlacodegen/inspect."""
+    if url.startswith("postgresql+asyncpg://"):
+        return "postgresql://" + url[len("postgresql+asyncpg://"):]
+    if url.startswith("sqlite+aiosqlite://"):
+        return "sqlite://" + url[len("sqlite+aiosqlite://"):]
+    return url
+
+
 def handle_inspect(args):
     """
     Inspect an existing database and generate SQLAlchemy models.
@@ -23,19 +32,25 @@ def handle_inspect(args):
         if os.path.exists(env_path):
             from dotenv import load_dotenv
             load_dotenv(env_path)
-            
-            db_user = os.getenv("DATABASE_USERNAME", "postgres")
-            db_password = os.getenv("DATABASE_PASSWORD", "postgres")
-            db_host = os.getenv("DATABASE_HOSTNAME", "localhost")
-            db_port = os.getenv("DATABASE_PORT", "5432")
-            db_name = os.getenv("DATABASE_NAME", "app_db") # default in init.py
-            
-            # Construct default URL for suggestion
-            default_url = f"postgresql://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}"
+
+            env_db_url = (os.getenv("DATABASE_URL") or "").strip()
+            if env_db_url:
+                default_url = _to_sync_db_url(env_db_url)
+            else:
+                db_user = os.getenv("DATABASE_USERNAME", "postgres")
+                db_password = os.getenv("DATABASE_PASSWORD", "postgres")
+                db_host = os.getenv("DATABASE_HOSTNAME", "localhost")
+                db_port = os.getenv("DATABASE_PORT", "5432")
+                db_name = os.getenv("DATABASE_NAME", "app_db") # default in init.py
+
+                # Construct default URL for suggestion
+                default_url = f"postgresql://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}"
         else:
             default_url = "postgresql://user:password@localhost/dbname"
 
         db_url = Prompt.ask("[bold green]Enter Database URL[/bold green]", default=default_url)
+
+    db_url = _to_sync_db_url(db_url)
 
     if args.scaffold:
         # Full automatic scaffold mode

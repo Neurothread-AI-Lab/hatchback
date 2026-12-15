@@ -90,9 +90,11 @@ so Stripe retries delivery.
    the existing row by its Stripe id first (including falling back to
    `stripe_payment_intent_id` and backfilling `stripe_checkout_session_id` when
    `payment_intent.succeeded` arrives before `checkout.session.completed`) and
-   handles `IntegrityError` races idempotently via rollback + re-fetch instead of
-   failing with a 500 retry loop. Preserve this when adding new handlers; Stripe
-   retries webhooks aggressively and does not guarantee event ordering.
+   handles `IntegrityError` races idempotently via `await self.db.rollback()` +
+   re-fetch instead of failing with a 500 retry loop. All Stripe repositories,
+   `PaymentService` DB methods, and `/payments` routes are `async def` using
+   `AsyncSession`. Preserve this when adding new handlers; Stripe retries
+   webhooks aggressively and does not guarantee event ordering.
 
 ## Local development
 

@@ -1,35 +1,42 @@
 from uuid import UUID
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.models.payment import Payment
 from app.repositories.base import BaseRepository
 
 
 class PaymentRepository(BaseRepository):
-    def __init__(self, db):
+    def __init__(self, db: AsyncSession):
         super().__init__(db, Payment)
 
-    def get_by_stripe_payment_intent_id(self, stripe_payment_intent_id: str):
+    async def get_by_stripe_payment_intent_id(self, stripe_payment_intent_id: str):
         if not stripe_payment_intent_id:
             return None
-        return (
-            self.db.query(self.model)
-            .filter(self.model.stripe_payment_intent_id == stripe_payment_intent_id)
-            .first()
+        result = await self.db.execute(
+            select(self.model).where(
+                self.model.stripe_payment_intent_id == stripe_payment_intent_id
+            )
         )
+        return result.scalars().first()
 
-    def get_by_stripe_checkout_session_id(self, stripe_checkout_session_id: str):
+    async def get_by_stripe_checkout_session_id(
+        self, stripe_checkout_session_id: str
+    ):
         if not stripe_checkout_session_id:
             return None
-        return (
-            self.db.query(self.model)
-            .filter(self.model.stripe_checkout_session_id == stripe_checkout_session_id)
-            .first()
+        result = await self.db.execute(
+            select(self.model).where(
+                self.model.stripe_checkout_session_id == stripe_checkout_session_id
+            )
         )
+        return result.scalars().first()
 
-    def get_by_tenant(self, tenant_id: UUID):
-        return (
-            self.db.query(self.model)
-            .filter(self.model.tenant_id == tenant_id)
+    async def get_by_tenant(self, tenant_id: UUID):
+        result = await self.db.execute(
+            select(self.model)
+            .where(self.model.tenant_id == tenant_id)
             .order_by(self.model.created_at.desc())
-            .all()
         )
+        return list(result.scalars().all())

@@ -1,11 +1,10 @@
 import logging
-
 from typing import Optional
 
 import stripe
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.database import get_db
 from app.dependencies import get_current_active_user
@@ -20,7 +19,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
 
-def get_payment_service(db: Session = Depends(get_db)) -> PaymentService:
+def get_payment_service(db: AsyncSession = Depends(get_db)) -> PaymentService:
     return PaymentService(db)
 
 
@@ -33,34 +32,34 @@ class CheckoutSessionRequest(BaseModel):
 
 
 @router.get("/plans")
-def list_plans(db: Session = Depends(get_db)):
-    return PlanRepository(db).get_active()
+async def list_plans(db: AsyncSession = Depends(get_db)):
+    return await PlanRepository(db).get_active()
 
 
 @router.get("/subscriptions/me")
-def my_subscriptions(
-    db: Session = Depends(get_db),
+async def my_subscriptions(
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    return SubscriptionRepository(db).get_by_tenant(current_user.tenant_id)
+    return await SubscriptionRepository(db).get_by_tenant(current_user.tenant_id)
 
 
 @router.get("/me")
-def my_payments(
-    db: Session = Depends(get_db),
+async def my_payments(
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    return PaymentRepository(db).get_by_tenant(current_user.tenant_id)
+    return await PaymentRepository(db).get_by_tenant(current_user.tenant_id)
 
 
 @router.post("/checkout-session")
-def create_checkout_session(
+async def create_checkout_session(
     payload: CheckoutSessionRequest,
     payment_service: PaymentService = Depends(get_payment_service),
     current_user: User = Depends(get_current_active_user),
 ):
     try:
-        session = payment_service.create_checkout_session(
+        session = await payment_service.create_checkout_session(
             price_id=payload.price_id,
             success_url=payload.success_url,
             cancel_url=payload.cancel_url,
@@ -113,9 +112,9 @@ async def stripe_webhook(
 
     logger.info("Received Stripe event: %s", event["type"])
     try:
-        payment_service.handle_webhook_event(event)
+        await payment_service.handle_webhook_event(event)
     except Exception:
-        payment_service.db.rollback()
+        await payment_service.db.rollback()
         logger.exception("Failed to persist Stripe event %s", event["type"])
         raise HTTPException(status_code=500, detail="Failed to process webhook event")
 

@@ -1,50 +1,95 @@
 import logging
 import os
+from collections.abc import AsyncGenerator
+from typing import Optional
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
-from sqlalchemy.orm import declarative_base, sessionmaker
-from sqlalchemy_utils import create_database, database_exists
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool, StaticPool
+
+from app.config.settings import get_database_url
 
 # Load environment variables from .env file
 load_dotenv()
 
-db_user_name = os.getenv("DATABASE_USERNAME", "postgres")
-db_password = os.getenv("DATABASE_PASSWORD", "postgres")
-db_host = os.getenv("DATABASE_HOSTNAME", "localhost")
-db_port = os.getenv("DATABASE_PORT", "5432")
-db_name = os.getenv("DATABASE_NAME", "boilerplate_db")
+SQLALCHEMY_DATABASE_URL = get_database_url()
 db_pool_size = int(os.getenv("DATABASE_POOL_SIZE", 10))
 db_pool_size_overflow = int(os.getenv("DATABASE_POOL_SIZE_OVERFLOW", 10))
 
+logger = logging.getLogger(__name__)
 
-SQLALCHEMY_DATABASE_URL = (
-    f"postgresql+psycopg2://{db_user_name}:{db_password}@{db_host}:{db_port}/{db_name}"
+
+def _build_async_engine(database_url: str):
+    if database_url.startswith("sqlite"):
+        if ":memory:" in database_url:
+            return create_async_engine(
+                database_url,
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+            )
+        return create_async_engine(database_url)
+    return create_async_engine(
+        database_url,
+        pool_size=db_pool_size,
+        max_overflow=db_pool_size_overflow,
+        pool_pre_ping=True,
+    )
+
+
+engine = _build_async_engine(SQLALCHEMY_DATABASE_URL)
+
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    autocommit=False,
+    autoflush=False,
+    expire_on_commit=False,
 )
 
-logger = logging.getLogger()
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    pool_size=db_pool_size,
-    max_overflow=db_pool_size_overflow,
-)
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-Base = declarative_base()
+class Base(DeclarativeBase):
+    pass
 
 
-def validate_database():
-    if not database_exists(engine.url):
-        create_database(engine.url)
-        logger.info(f"New database {engine.url} created")
-    else:
-        logger.info(f"INFO: DB named {db_name} already exists. Skipping creation")
+async def validate_database(database_url: Optional[str] = None) -> None:
+    """Ensure target database exists when using PostgreSQL."""
+    url = make_url(database_url or SQLALCHEMY_DATABASE_URL)
+    if url.drivername.startswith("sqlite"):
+        return
+    if url.drivername.startswith("postgresql") and url.database:
+        db_name = url.database
+        admin_url = url.set(database="postgres")
+        admin_engine = create_async_engine(
+            admin_url,
+            isolation_level="AUTOCOMMIT",
+            poolclass=NullPool,
+        )
+        try:
+            async with admin_engine.connect() as conn:
+                result = await conn.execute(
+                    text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                    {"name": db_name},
+                )
+                exists = result.scalar() is not None
+                if not exists:
+                    escaped = db_name.replace('"', '""')
+                    await conn.execute(text(f'CREATE DATABASE "{escaped}"'))
+                    logger.info("New database %s created", db_name)
+                else:
+                    logger.info(
+                        "INFO: DB named %s already exists. Skipping creation", db_name
+                    )
+        finally:
+            await admin_engine.dispose()
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    async with AsyncSessionLocal() as session:
+        yield session

@@ -6,7 +6,7 @@ from uuid import UUID
 
 import stripe
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.payment import Payment
 from app.models.subscription import Subscription
@@ -133,7 +133,7 @@ def _to_datetime(ts):
 class PaymentService:
     """Stripe integration + persistence of plans, subscriptions and payments."""
 
-    def __init__(self, db: Session):
+    def __init__(self, db: AsyncSession):
         self.db = db
         self.api_key = (os.getenv("STRIPE_API_KEY") or "").strip() or None
         self.webhook_secret = (os.getenv("STRIPE_WEBHOOK_SECRET") or "").strip()
@@ -154,7 +154,7 @@ class PaymentService:
 
     # ---------------------------------------------------------------- Stripe API
 
-    def create_checkout_session(
+    async def create_checkout_session(
         self,
         price_id: str,
         success_url: str,
@@ -167,7 +167,7 @@ class PaymentService:
         if quantity < 1:
             raise ValueError("quantity must be at least 1.")
 
-        plan = self.plan_repo.get_by_stripe_price_id(price_id)
+        plan = await self.plan_repo.get_by_stripe_price_id(price_id)
         if not plan or not plan.is_active:
             raise ValueError(f"Unknown or inactive price_id: '{price_id}'.")
 
@@ -219,7 +219,7 @@ class PaymentService:
 
     # --------------------------------------------------------------- Persistence
 
-    def handle_webhook_event(self, event) -> None:
+    async def handle_webhook_event(self, event) -> None:
         """Persist relevant state from a verified Stripe webhook event."""
         event_type = event["type"]
         data = event["data"]["object"]
@@ -227,19 +227,19 @@ class PaymentService:
             data = data.to_dict()
 
         if event_type == "checkout.session.completed":
-            self._record_checkout_session(data)
+            await self._record_checkout_session(data)
         elif event_type in (
             "payment_intent.succeeded",
             "payment_intent.payment_failed",
             "payment_intent.canceled",
         ):
-            self._record_payment_intent(data)
+            await self._record_payment_intent(data)
         elif event_type in (
             "customer.subscription.created",
             "customer.subscription.updated",
             "customer.subscription.deleted",
         ):
-            self._record_subscription(data)
+            await self._record_subscription(data)
         else:
             logger.debug("Stripe event %s ignored (no persistence handler).", event_type)
 
@@ -256,7 +256,7 @@ class PaymentService:
         except (ValueError, AttributeError):
             return None
 
-    def _apply_checkout_session_update(
+    async def _apply_checkout_session_update(
         self,
         existing: Payment,
         session_id: str | None,
@@ -274,28 +274,30 @@ class PaymentService:
         if session_obj.get("amount_total") and not existing.amount:
             existing.amount = session_obj.get("amount_total")
         try:
-            self.db.commit()
+            await self.db.commit()
         except IntegrityError:
-            self.db.rollback()
+            await self.db.rollback()
             logger.warning(
                 "IntegrityError updating payment for checkout session %s; treating as idempotent.",
                 session_id,
             )
 
-    def _apply_payment_intent_update(self, existing: Payment, pi: dict) -> None:
+    async def _apply_payment_intent_update(self, existing: Payment, pi: dict) -> None:
         existing.status = pi.get("status", existing.status)
         existing.amount = pi.get("amount") or existing.amount
         existing.currency = (pi.get("currency") or existing.currency).lower()
         try:
-            self.db.commit()
+            await self.db.commit()
         except IntegrityError:
-            self.db.rollback()
+            await self.db.rollback()
             logger.warning(
                 "IntegrityError updating payment for payment_intent %s; treating as idempotent.",
                 pi.get("id"),
             )
 
-    def _apply_subscription_update(self, existing: Subscription, sub: dict, plan) -> None:
+    async def _apply_subscription_update(
+        self, existing: Subscription, sub: dict, plan
+    ) -> None:
         existing.status = sub.get("status", existing.status)
         existing.current_period_start = _to_datetime(sub.get("current_period_start")) or existing.current_period_start
         existing.current_period_end = _to_datetime(sub.get("current_period_end")) or existing.current_period_end
@@ -303,15 +305,15 @@ class PaymentService:
         if plan and not existing.plan_id:
             existing.plan_id = plan.id
         try:
-            self.db.commit()
+            await self.db.commit()
         except IntegrityError:
-            self.db.rollback()
+            await self.db.rollback()
             logger.warning(
                 "IntegrityError updating subscription %s; treating as idempotent.",
                 sub.get("id"),
             )
 
-    def _record_checkout_session(self, session_obj):
+    async def _record_checkout_session(self, session_obj):
         session_id = session_obj.get("id")
         payment_intent_id = session_obj.get("payment_intent")
         metadata = session_obj.get("metadata") or {}
@@ -321,15 +323,17 @@ class PaymentService:
         normalized_status = "succeeded" if payment_status == "paid" else (payment_status or "pending")
 
         existing = (
-            self.payment_repo.get_by_stripe_checkout_session_id(session_id)
+            await self.payment_repo.get_by_stripe_checkout_session_id(session_id)
             if session_id
             else None
         )
         if existing is None and payment_intent_id:
-            existing = self.payment_repo.get_by_stripe_payment_intent_id(payment_intent_id)
+            existing = await self.payment_repo.get_by_stripe_payment_intent_id(
+                payment_intent_id
+            )
 
         if existing:
-            self._apply_checkout_session_update(
+            await self._apply_checkout_session_update(
                 existing, session_id, payment_intent_id, session_obj, normalized_status
             )
             return
@@ -352,18 +356,20 @@ class PaymentService:
             description="Stripe Checkout Session",
         )
         try:
-            self.payment_repo.create(payment)
+            await self.payment_repo.create(payment)
         except IntegrityError:
-            self.db.rollback()
+            await self.db.rollback()
             existing = (
-                self.payment_repo.get_by_stripe_checkout_session_id(session_id)
+                await self.payment_repo.get_by_stripe_checkout_session_id(session_id)
                 if session_id
                 else None
             )
             if existing is None and payment_intent_id:
-                existing = self.payment_repo.get_by_stripe_payment_intent_id(payment_intent_id)
+                existing = await self.payment_repo.get_by_stripe_payment_intent_id(
+                    payment_intent_id
+                )
             if existing:
-                self._apply_checkout_session_update(
+                await self._apply_checkout_session_update(
                     existing, session_id, payment_intent_id, session_obj, normalized_status
                 )
             else:
@@ -372,18 +378,18 @@ class PaymentService:
                     session_id,
                 )
 
-    def _record_payment_intent(self, pi):
+    async def _record_payment_intent(self, pi):
         pi_id = pi.get("id")
         metadata = pi.get("metadata") or {}
         tenant_id = self._resolve_tenant_id(metadata)
 
         existing = (
-            self.payment_repo.get_by_stripe_payment_intent_id(pi_id)
+            await self.payment_repo.get_by_stripe_payment_intent_id(pi_id)
             if pi_id
             else None
         )
         if existing:
-            self._apply_payment_intent_update(existing, pi)
+            await self._apply_payment_intent_update(existing, pi)
             return
 
         if tenant_id is None:
@@ -402,23 +408,23 @@ class PaymentService:
             description=pi.get("description"),
         )
         try:
-            self.payment_repo.create(payment)
+            await self.payment_repo.create(payment)
         except IntegrityError:
-            self.db.rollback()
+            await self.db.rollback()
             existing = (
-                self.payment_repo.get_by_stripe_payment_intent_id(pi_id)
+                await self.payment_repo.get_by_stripe_payment_intent_id(pi_id)
                 if pi_id
                 else None
             )
             if existing:
-                self._apply_payment_intent_update(existing, pi)
+                await self._apply_payment_intent_update(existing, pi)
             else:
                 logger.warning(
                     "IntegrityError inserting payment_intent %s with no existing row found; treating as idempotent.",
                     pi_id,
                 )
 
-    def _record_subscription(self, sub):
+    async def _record_subscription(self, sub):
         sub_id = sub.get("id")
         metadata = sub.get("metadata") or {}
         tenant_id = self._resolve_tenant_id(metadata)
@@ -429,15 +435,15 @@ class PaymentService:
         if items:
             price_id = (items[0].get("price") or {}).get("id")
             if price_id:
-                plan = self.plan_repo.get_by_stripe_price_id(price_id)
+                plan = await self.plan_repo.get_by_stripe_price_id(price_id)
 
         existing = (
-            self.subscription_repo.get_by_stripe_subscription_id(sub_id)
+            await self.subscription_repo.get_by_stripe_subscription_id(sub_id)
             if sub_id
             else None
         )
         if existing:
-            self._apply_subscription_update(existing, sub, plan)
+            await self._apply_subscription_update(existing, sub, plan)
             return
 
         if tenant_id is None:
@@ -457,16 +463,16 @@ class PaymentService:
             canceled_at=_to_datetime(sub.get("canceled_at")),
         )
         try:
-            self.subscription_repo.create(subscription)
+            await self.subscription_repo.create(subscription)
         except IntegrityError:
-            self.db.rollback()
+            await self.db.rollback()
             existing = (
-                self.subscription_repo.get_by_stripe_subscription_id(sub_id)
+                await self.subscription_repo.get_by_stripe_subscription_id(sub_id)
                 if sub_id
                 else None
             )
             if existing:
-                self._apply_subscription_update(existing, sub, plan)
+                await self._apply_subscription_update(existing, sub, plan)
             else:
                 logger.warning(
                     "IntegrityError inserting subscription %s with no existing row found; treating as idempotent.",

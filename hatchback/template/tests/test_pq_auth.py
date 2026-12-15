@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 import bcrypt
 import pytest
-from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models.tenant import Tenant
@@ -577,15 +576,16 @@ def test_dummy_bcrypt_hash_is_valid_cost12_hash():
 # ---------------------------------------------------------------------------
 
 
-def _create_active_tenant(db_session) -> str:
+async def _create_active_tenant(db_session) -> str:
     tenant = Tenant(name="Acme PQ", subdomain="acme-pq", is_active=True)
     db_session.add(tenant)
-    db_session.commit()
-    db_session.refresh(tenant)
+    await db_session.commit()
+    await db_session.refresh(tenant)
     return str(tenant.id)
 
 
-def test_e2e_register_login_and_protected_endpoint_with_pq_token(
+@pytest.mark.asyncio
+async def test_e2e_register_login_and_protected_endpoint_with_pq_token(
     client, db_session, monkeypatch
 ):
     kp = generate_keypair(alg=ALG_HYBRID_ED25519_MLDSA65)
@@ -593,10 +593,10 @@ def test_e2e_register_login_and_protected_endpoint_with_pq_token(
     monkeypatch.setenv("PQ_SIGNING_KEY_B64", kp.to_private_b64())
     monkeypatch.setenv("PQ_PUBLIC_KEY_B64", kp.public_key.to_b64())
 
-    tenant_id = _create_active_tenant(db_session)
+    tenant_id = await _create_active_tenant(db_session)
 
     # 1. Register -> receives PQ hybrid bearer token
-    reg_resp = client.post(
+    reg_resp = await client.post(
         "/auth/register",
         json={
             "username": "alice",
@@ -615,12 +615,14 @@ def test_e2e_register_login_and_protected_endpoint_with_pq_token(
     assert _decode_part(reg_token.split(".")[0])["alg"] == ALG_HYBRID_ED25519_MLDSA65
 
     # Access protected endpoint with register token
-    me_resp = client.get("/users/me", headers={"Authorization": f"Bearer {reg_token}"})
+    me_resp = await client.get(
+        "/users/me", headers={"Authorization": f"Bearer {reg_token}"}
+    )
     assert me_resp.status_code == 200
     assert me_resp.json()["username"] == "alice"
 
     # 2. Login -> receives fresh PQ hybrid bearer token
-    login_resp = client.post(
+    login_resp = await client.post(
         "/auth/login",
         json={
             "username": "alice",
@@ -635,7 +637,7 @@ def test_e2e_register_login_and_protected_endpoint_with_pq_token(
     assert _decode_part(login_token.split(".")[0])["alg"] == ALG_HYBRID_ED25519_MLDSA65
 
     # Protected endpoint succeeds with login token
-    me_resp2 = client.get(
+    me_resp2 = await client.get(
         "/users/me", headers={"Authorization": f"Bearer {login_token}"}
     )
     assert me_resp2.status_code == 200
@@ -644,13 +646,13 @@ def test_e2e_register_login_and_protected_endpoint_with_pq_token(
     # Tampered token rejected with 401
     h, p, s = login_token.split(".")
     bad_sig = b64url_encode(_flip_byte(b64url_decode(s), 0))
-    tampered_resp = client.get(
+    tampered_resp = await client.get(
         "/users/me", headers={"Authorization": f"Bearer {h}.{p}.{bad_sig}"}
     )
     assert tampered_resp.status_code == 401
 
     # Non-existent user fails with 401 (exercising valid dummy bcrypt hash)
-    bad_user_resp = client.post(
+    bad_user_resp = await client.post(
         "/auth/login",
         json={
             "username": "nobody",
@@ -661,16 +663,17 @@ def test_e2e_register_login_and_protected_endpoint_with_pq_token(
     assert bad_user_resp.status_code == 401
 
 
-def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
+@pytest.mark.asyncio
+async def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     client, db_session, monkeypatch
 ):
     kp = generate_keypair(alg=ALG_HYBRID_ED25519_MLDSA65)
     monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", ALG_HYBRID_ED25519_MLDSA65)
     monkeypatch.setenv("PQ_SIGNING_KEY_B64", kp.to_private_b64())
 
-    tenant_id = _create_active_tenant(db_session)
+    tenant_id = await _create_active_tenant(db_session)
 
-    reg_resp = client.post(
+    reg_resp = await client.post(
         "/auth/register",
         json={
             "username": "bob",
@@ -692,7 +695,7 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     with patch.object(
         NotificationService, "send_password_recovery_email", _capture_email
     ):
-        fp_resp = client.post(
+        fp_resp = await client.post(
             "/auth/forgot-password",
             json={"email": "bob@example.com", "tenant_id": tenant_id},
         )
@@ -705,13 +708,13 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     assert _decode_part(reset_token.split(".")[1])["type"] == TOKEN_TYPE_RESET_PASSWORD
 
     # Reset token MUST NOT grant access to protected endpoints
-    protected_with_reset = client.get(
+    protected_with_reset = await client.get(
         "/users/me", headers={"Authorization": f"Bearer {reset_token}"}
     )
     assert protected_with_reset.status_code == 401
 
     # Access token MUST NOT work on /auth/reset-password
-    reset_with_access = client.post(
+    reset_with_access = await client.post(
         "/auth/reset-password",
         json={
             "token": access_token,
@@ -722,7 +725,7 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     assert reset_with_access.status_code == 400
 
     # Valid PQ reset token resets the password
-    reset_resp = client.post(
+    reset_resp = await client.post(
         "/auth/reset-password",
         json={
             "token": reset_token,
@@ -733,7 +736,7 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     assert reset_resp.status_code == 200
 
     # Old password fails; new password succeeds
-    old_login = client.post(
+    old_login = await client.post(
         "/auth/login",
         json={
             "username": "bob",
@@ -743,7 +746,7 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     )
     assert old_login.status_code == 401
 
-    new_login = client.post(
+    new_login = await client.post(
         "/auth/login",
         json={
             "username": "bob",
@@ -754,15 +757,16 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     assert new_login.status_code == 200
 
 
-def test_e2e_legacy_hs256_login_and_protected_endpoint(
+@pytest.mark.asyncio
+async def test_e2e_legacy_hs256_login_and_protected_endpoint(
     client, db_session, monkeypatch
 ):
     monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", ALG_HS256)
     monkeypatch.setenv("SECRET_KEY", STRONG_HS256_SECRET)
 
-    tenant_id = _create_active_tenant(db_session)
+    tenant_id = await _create_active_tenant(db_session)
 
-    reg_resp = client.post(
+    reg_resp = await client.post(
         "/auth/register",
         json={
             "username": "legacyuser",
@@ -776,7 +780,9 @@ def test_e2e_legacy_hs256_login_and_protected_endpoint(
     token = reg_resp.json()["token"]["access_token"]
     assert _decode_part(token.split(".")[0])["alg"] == ALG_HS256
 
-    me_resp = client.get("/users/me", headers={"Authorization": f"Bearer {token}"})
+    me_resp = await client.get(
+        "/users/me", headers={"Authorization": f"Bearer {token}"}
+    )
     assert me_resp.status_code == 200
     assert me_resp.json()["username"] == "legacyuser"
 
@@ -799,7 +805,8 @@ def _sign_raw_parts(tm: TokenManager, header_bytes: bytes, payload_bytes: bytes)
     return f"{h_b64}.{p_b64}.{b64url_encode(sig)}"
 
 
-def test_non_ascii_kid_and_type_rejected_as_token_invalid_and_http_401(
+@pytest.mark.asyncio
+async def test_non_ascii_kid_and_type_rejected_as_token_invalid_and_http_401(
     client, db_session, monkeypatch
 ):
     kp = generate_keypair(alg=ALG_HYBRID_ED25519_MLDSA65)
@@ -827,13 +834,13 @@ def test_non_ascii_kid_and_type_rejected_as_token_invalid_and_http_401(
         tm.verify_token(non_ascii_kid_token)
 
     # HTTP protected endpoint returns 401 (never 500 TypeError)
-    resp = client.get(
+    resp = await client.get(
         "/users/me", headers={"Authorization": f"Bearer {non_ascii_kid_token}"}
     )
     assert resp.status_code == 401
 
     # Password reset endpoint returns 400 (never 500 TypeError)
-    reset_resp = client.post(
+    reset_resp = await client.post(
         "/auth/reset-password",
         json={
             "token": non_ascii_kid_token,
@@ -943,7 +950,8 @@ def test_duplicate_json_keys_rejected_in_header_and_payload():
         tm.verify_token(_sign_raw_parts(tm, dup_header, good_payload))
 
 
-def test_startup_fail_fast_and_config_error_not_swallowed(db_session, monkeypatch):
+@pytest.mark.asyncio
+async def test_startup_fail_fast_and_config_error_not_swallowed(db_session, monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     for var in (
         "PQ_SIGNING_KEY_PATH",
@@ -958,7 +966,7 @@ def test_startup_fail_fast_and_config_error_not_swallowed(db_session, monkeypatc
     reset_token_manager_cache()
 
     with pytest.raises(TokenConfigurationError):
-        with TestClient(app):
+        async with app.router.lifespan_context(app):
             pass
 
     # AuthService must NOT swallow TokenConfigurationError as None / 401
