@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -152,6 +153,17 @@ class PaymentService:
         self.subscription_repo = SubscriptionRepository(db)
         self.payment_repo = PaymentRepository(db)
 
+    # --------------------------------------------------------------- Read Queries
+
+    async def list_active_plans(self):
+        return await self.plan_repo.get_active()
+
+    async def get_tenant_subscriptions(self, tenant_id: UUID):
+        return await self.subscription_repo.get_by_tenant(tenant_id)
+
+    async def get_tenant_payments(self, tenant_id: UUID):
+        return await self.payment_repo.get_by_tenant(tenant_id)
+
     # ---------------------------------------------------------------- Stripe API
 
     async def create_checkout_session(
@@ -204,14 +216,19 @@ class PaymentService:
         elif expected_mode == "payment":
             create_kwargs["payment_intent_data"] = {"metadata": dict(session_metadata)}
 
-        return stripe.checkout.Session.create(**create_kwargs)
+        return await asyncio.to_thread(stripe.checkout.Session.create, **create_kwargs)
 
-    def create_customer(self, email: str, name: str | None = None, metadata: dict | None = None):
-        return stripe.Customer.create(email=email, name=name, metadata=metadata or {})
+    async def create_customer(
+        self, email: str, name: str | None = None, metadata: dict | None = None
+    ):
+        return await asyncio.to_thread(
+            stripe.Customer.create, email=email, name=name, metadata=metadata or {}
+        )
 
-    def construct_webhook_event(self, payload: bytes, signature: str):
+    async def construct_webhook_event(self, payload: bytes, signature: str):
         secret = _validate_webhook_secret(self.webhook_secret)
-        return stripe.Webhook.construct_event(
+        return await asyncio.to_thread(
+            stripe.Webhook.construct_event,
             payload=payload,
             sig_header=signature,
             secret=secret,

@@ -11,6 +11,7 @@ Access and password-reset tokens are signed using post-quantum hybrid
 ``EdDSA+ML-DSA-65`` signatures by default (see ``app/security/tokens.py``).
 """
 
+import asyncio
 from datetime import timedelta
 from os import environ as env
 from typing import Any, Dict, Optional
@@ -87,10 +88,12 @@ class AuthService:
         # Timing attack mitigation: always run bcrypt verification even when
         # the user does not exist, using a valid 60-char cost-12 bcrypt hash.
         if not user:
-            self.verify_password(password, DUMMY_BCRYPT_HASH)
+            await asyncio.to_thread(self.verify_password, password, DUMMY_BCRYPT_HASH)
             return None
 
-        if not self.verify_password(password, user.hashed_password):
+        if not await asyncio.to_thread(
+            self.verify_password, password, user.hashed_password
+        ):
             return None
 
         return {
@@ -156,7 +159,11 @@ class AuthService:
             return
 
         reset_token = self.create_password_reset_token(user.id)
-        self.notification_service.send_password_recovery_email(user.email, reset_token)
+        await asyncio.to_thread(
+            self.notification_service.send_password_recovery_email,
+            user.email,
+            reset_token,
+        )
 
     async def reset_password(self, token: str, new_password: str):
         payload = self.decode_password_reset_token(token)
@@ -190,7 +197,9 @@ class AuthService:
         if not user:
             raise HTTPException(status_code=404, detail="error.user_not_found")
 
-        if not self.verify_password(current_password, user.hashed_password):
+        if not await asyncio.to_thread(
+            self.verify_password, current_password, user.hashed_password
+        ):
             raise HTTPException(
                 status_code=400, detail="error.invalid_current_password"
             )

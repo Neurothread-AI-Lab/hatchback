@@ -168,7 +168,7 @@ async def list_all(service: ProductService = Depends(get_service)):
 
 For auth-protected routes, use dependencies from `app/dependencies.py`:
 - `get_current_user` — any authenticated user
-- `get_current_active_user` — active users only
+- `get_current_active_user` — active users on active tenants only (`400 error.inactive_user` / `403 error.inactive_tenant`)
 - `RoleChecker(["admin"])` — role-based check
 
 ## Registering a New Resource

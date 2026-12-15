@@ -10,11 +10,15 @@ services:
     env_file:
       - .env
     environment:
-      - DATABASE_HOSTNAME=${DATABASE_HOSTNAME:-db}
-      - DATABASE_PORT=${DATABASE_PORT:-5432}
+      # Override DATABASE_HOSTNAME and DATABASE_URL so a local `.env` pointing
+      # at `localhost` does not override the Compose `db` service inside the container
+      # (settings.get_database_url() gives precedence to non-empty DATABASE_URL).
+      - DATABASE_HOSTNAME=db
+      - DATABASE_PORT=5432
       - DATABASE_USERNAME=${DATABASE_USERNAME:-postgres}
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-postgres}
-      - DATABASE_NAME=${DATABASE_NAME:-app_db}
+      - DATABASE_NAME=${DATABASE_NAME:-boilerplate_db}
+      - DATABASE_URL=postgresql+asyncpg://${DATABASE_USERNAME:-postgres}:${DATABASE_PASSWORD:-postgres}@db:5432/${DATABASE_NAME:-boilerplate_db}
     depends_on:
       - db
 
@@ -27,7 +31,7 @@ services:
     environment:
       - POSTGRES_USER=${DATABASE_USERNAME:-postgres}
       - POSTGRES_PASSWORD=${DATABASE_PASSWORD:-postgres}
-      - POSTGRES_DB=${DATABASE_NAME:-app_db}
+      - POSTGRES_DB=${DATABASE_NAME:-boilerplate_db}
 
 volumes:
   postgres_data:

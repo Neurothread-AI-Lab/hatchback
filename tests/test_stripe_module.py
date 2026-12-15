@@ -656,6 +656,138 @@ async def test_checkout_propagates_metadata_for_subscription_and_one_time_paymen
         assert kwargs["metadata"] == expected_metadata
         assert kwargs["payment_intent_data"] == {"metadata": expected_metadata}
         assert "subscription_data" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_payment_routes_delegate_to_payment_service_and_not_repositories(
+    client, db_session
+):
+    from pathlib import Path
+
+    route_src = (
+        Path(__file__).resolve().parents[1] / "app" / "routes" / "payment.py"
+    ).read_text(encoding="utf-8")
+    assert "PlanRepository" not in route_src
+    assert "SubscriptionRepository" not in route_src
+    assert "PaymentRepository" not in route_src
+
+    tenant, _, headers = await _seed_user_and_plans(db_session)
+
+    with patch.object(
+        PaymentService,
+        "list_active_plans",
+        return_value=[{"name": "Mocked Plan"}],
+    ) as mock_plans, patch.object(
+        PaymentService,
+        "get_tenant_subscriptions",
+        return_value=[{"id": "sub_1"}],
+    ) as mock_subs, patch.object(
+        PaymentService,
+        "get_tenant_payments",
+        return_value=[{"id": "pay_1"}],
+    ) as mock_pays:
+        r_plans = await client.get("/payments/plans")
+        assert r_plans.status_code == 200
+        assert r_plans.json() == [{"name": "Mocked Plan"}]
+        mock_plans.assert_awaited_once()
+
+        r_subs = await client.get("/payments/subscriptions/me", headers=headers)
+        assert r_subs.status_code == 200
+        assert r_subs.json() == [{"id": "sub_1"}]
+        mock_subs.assert_awaited_once_with(tenant.id)
+
+        r_pays = await client.get("/payments/me", headers=headers)
+        assert r_pays.status_code == 200
+        assert r_pays.json() == [{"id": "pay_1"}]
+        mock_pays.assert_awaited_once_with(tenant.id)
+
+
+@pytest.mark.asyncio
+async def test_stripe_sdk_calls_run_off_event_loop(db_session):
+    import threading
+
+    loop_tid = threading.get_ident()
+    tenant, _, _ = await _seed_user_and_plans(db_session)
+    service = PaymentService(db_session)
+
+    recorded_tids: dict[str, int] = {}
+
+    def fake_session_create(**kwargs):
+        recorded_tids["checkout"] = threading.get_ident()
+        return SimpleNamespace(id="cs_thread_1", url="https://checkout.stripe.com/pay/cs_thread_1")
+
+    def fake_customer_create(**kwargs):
+        recorded_tids["customer"] = threading.get_ident()
+        return SimpleNamespace(id="cus_thread_1")
+
+    def fake_construct_event(**kwargs):
+        recorded_tids["webhook"] = threading.get_ident()
+        return {"type": "payment_intent.succeeded"}
+
+    with patch.object(stripe.checkout.Session, "create", side_effect=fake_session_create):
+        session = await service.create_checkout_session(
+            price_id="price_pro_monthly",
+            success_url="https://app.example.com/ok",
+            cancel_url="https://app.example.com/cancel",
+            metadata={"tenant_id": str(tenant.id)},
+        )
+        assert session.id == "cs_thread_1"
+
+    with patch.object(stripe.Customer, "create", side_effect=fake_customer_create):
+        cust = await service.create_customer("buyer@example.com", name="Buyer")
+        assert cust.id == "cus_thread_1"
+
+    with patch.object(stripe.Webhook, "construct_event", side_effect=fake_construct_event):
+        ev = await service.construct_webhook_event(b"{}", "sig_123")
+        assert ev["type"] == "payment_intent.succeeded"
+
+    assert recorded_tids["checkout"] != loop_tid
+    assert recorded_tids["customer"] != loop_tid
+    assert recorded_tids["webhook"] != loop_tid
+
+
+@pytest.mark.asyncio
+async def test_stripe_repositories_safe_ordering(db_session):
+    from app.repositories.plan import PlanRepository
+    from app.repositories.subscription import SubscriptionRepository
+
+    tenant, _, _ = await _seed_user_and_plans(db_session)
+    plan_repo = PlanRepository(db_session)
+    pay_repo = PaymentRepository(db_session)
+    sub_repo = SubscriptionRepository(db_session)
+
+    plans_asc = await plan_repo.get_active(order_by="amount", descending=False)
+    assert [p.amount for p in plans_asc] == [1000, 2900]
+    plans_desc = await plan_repo.get_active(order_by="amount", descending=True)
+    assert [p.amount for p in plans_desc] == [2900, 1000]
+
+    await pay_repo.create(
+        Payment(tenant_id=tenant.id, amount=500, currency="usd", status="succeeded")
+    )
+    await pay_repo.create(
+        Payment(tenant_id=tenant.id, amount=1500, currency="usd", status="pending")
+    )
+    pays_asc = await pay_repo.get_by_tenant(tenant.id, order_by="amount", descending=False)
+    assert [p.amount for p in pays_asc] == [500, 1500]
+
+    await sub_repo.create(
+        Subscription(tenant_id=tenant.id, stripe_subscription_id="sub_b", status="active")
+    )
+    await sub_repo.create(
+        Subscription(tenant_id=tenant.id, stripe_subscription_id="sub_a", status="trialing")
+    )
+    subs_asc = await sub_repo.get_by_tenant(
+        tenant.id, order_by="stripe_subscription_id", descending=False
+    )
+    assert [s.stripe_subscription_id for s in subs_asc] == ["sub_a", "sub_b"]
+
+    for repo, fn in (
+        (plan_repo, lambda: plan_repo.get_active(order_by="bad_col")),
+        (pay_repo, lambda: pay_repo.get_by_tenant(tenant.id, order_by="bad_col")),
+        (sub_repo, lambda: sub_repo.get_by_tenant(tenant.id, order_by="bad_col")),
+    ):
+        with pytest.raises(ValueError, match="Invalid order_by column"):
+            await fn()
 '''
 
 

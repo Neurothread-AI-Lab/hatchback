@@ -20,9 +20,14 @@ def handle_seed(args):
     
     if args.password:
         env["ADMIN_PASSWORD"] = args.password
-    else:
-        password = Prompt.ask("Enter admin password", password=True, default="admin")
-        env["ADMIN_PASSWORD"] = password
+    elif not env.get("ADMIN_PASSWORD"):
+        password = Prompt.ask(
+            "Enter admin password (leave blank to use seeds.json)",
+            password=True,
+            default="",
+        )
+        if password:
+            env["ADMIN_PASSWORD"] = password
 
     try:
         subprocess.run([python_cmd, seed_script], check=True, env=env)

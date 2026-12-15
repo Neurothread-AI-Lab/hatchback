@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import sys
+from typing import Optional
 
 import bcrypt
 from sqlalchemy import select
@@ -14,18 +15,31 @@ from app.models.tenant import Tenant
 from app.models.user import User
 
 
-async def seed() -> None:
+def _hash_password_sync(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+async def seed(
+    seeds_path: Optional[str] = None,
+    session_factory=None,
+    dispose_engine: bool = True,
+) -> None:
+    resolved_session_factory = session_factory or AsyncSessionLocal
+    admin_password_override = os.getenv("ADMIN_PASSWORD") or None
+
     try:
-        async with AsyncSessionLocal() as db:
+        async with resolved_session_factory() as db:
             try:
                 print("Seeding database...")
 
-                seeds_path = os.path.join(os.getcwd(), "seeds.json")
-                if not os.path.exists(seeds_path):
-                    print(f"Seeds file not found at {seeds_path}. Skipping seeding.")
+                target_seeds_path = seeds_path or os.path.join(os.getcwd(), "seeds.json")
+                if not os.path.exists(target_seeds_path):
+                    print(
+                        f"Seeds file not found at {target_seeds_path}. Skipping seeding."
+                    )
                     return
 
-                with open(seeds_path, "r") as f:
+                with open(target_seeds_path, "r") as f:
                     seeds_data = json.load(f)
 
                 # 1. Seed Tenants
@@ -42,7 +56,11 @@ async def seed() -> None:
                         await db.refresh(tenant)
 
                 # 2. Seed Users
-                for user_data in seeds_data.get("users", []):
+                users_data = seeds_data.get("users", [])
+                has_super_admin = any(
+                    u.get("role") == "super_admin" for u in users_data
+                )
+                for user_data in users_data:
                     user_payload = dict(user_data)
                     tenant_name = user_payload.pop("tenant", None)
                     if not tenant_name:
@@ -71,10 +89,27 @@ async def seed() -> None:
                     if not user:
                         print(f"Creating user: {user_payload['username']}")
 
-                        password = user_payload.pop("password")
-                        hashed_password = bcrypt.hashpw(
-                            password.encode("utf-8"), bcrypt.gensalt()
-                        ).decode("utf-8")
+                        is_admin_seed = (
+                            user_payload.get("role") == "super_admin"
+                            if has_super_admin
+                            else (
+                                user_payload.get("role") == "admin"
+                                or user_payload.get("username") == "admin"
+                            )
+                        )
+                        password = user_payload.pop("password", None)
+                        if is_admin_seed and admin_password_override:
+                            password = admin_password_override
+
+                        if not password:
+                            print(
+                                f"Skipping user {user_payload.get('username')} - No password configured."
+                            )
+                            continue
+
+                        hashed_password = await asyncio.to_thread(
+                            _hash_password_sync, password
+                        )
 
                         user = User(
                             tenant_id=tenant.id,
@@ -93,7 +128,8 @@ async def seed() -> None:
                 print(f"Error seeding database: {e}")
                 await db.rollback()
     finally:
-        await engine.dispose()
+        if dispose_engine:
+            await engine.dispose()
 
 
 if __name__ == "__main__":

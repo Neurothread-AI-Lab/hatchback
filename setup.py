@@ -14,8 +14,10 @@ setup(
         "rich",
         "sqlacodegen",
         "python-dotenv",
-        "psycopg2-binary"
     ],
+    extras_require={
+        "inspect": ["psycopg2-binary"],
+    },
     entry_points={
         "console_scripts": [
             "hatchback=hatchback.cli:main",
@@ -37,7 +39,7 @@ setup(
         "License :: OSI Approved :: Apache Software License",
         "Operating System :: OS Independent",
     ],
-    python_requires='>=3.9',
+    python_requires='>=3.10',
     project_urls={
         "Homepage": "https://github.com/Neurothread-AI-Lab/hatchback",
         "Source": "https://github.com/Neurothread-AI-Lab/hatchback",

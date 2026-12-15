@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from mailersend import EmailBuilder, MailerSendClient
@@ -54,4 +55,14 @@ class NotificationService:
         <p>If you did not request this, please ignore this email.</p>
         """
         self.send_email(to_email, subject, body)
+
+    async def send_email_async(self, to_email: str, subject: str, body: str) -> None:
+        """Async wrapper that offloads blocking MailerSend I/O to a worker thread."""
+        await asyncio.to_thread(self.send_email, to_email, subject, body)
+
+    async def send_password_recovery_email_async(
+        self, to_email: str, token: str
+    ) -> None:
+        """Async wrapper that offloads password recovery email delivery."""
+        await asyncio.to_thread(self.send_password_recovery_email, to_email, token)
 

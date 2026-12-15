@@ -80,6 +80,8 @@ Enhancement suggestions are tracked as [GitHub issues](https://github.com/Neurot
 
 ### Your First Code Contribution
 
+> **Prerequisites:** Python **3.10+** (code uses PEP 604 `X | Y` union syntax; CI tests Python 3.11 and 3.12).
+
 1.  Fork the repository.
 2.  Clone your fork: `git clone https://github.com/your-username/hatchback.git`
 3.  Create a feature branch: `git checkout -b my-new-feature`

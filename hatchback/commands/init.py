@@ -100,7 +100,7 @@ def handle_init(args):
     if not project_name:
         project_name = Prompt.ask("[bold green]Enter project name[/bold green] (leave empty to use current directory)")
 
-    db_name = Prompt.ask("[bold green]Enter database name[/bold green]", default="app_db")
+    db_name = Prompt.ask("[bold green]Enter database name[/bold green]", default="boilerplate_db")
 
     should_install = args.install if args.install or args.no_install else Confirm.ask(
         "[bold green]Create virtual environment and install requirements?[/bold green]", default=True

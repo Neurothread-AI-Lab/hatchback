@@ -19,8 +19,17 @@ Hatchback is a powerful CLI tool designed to bootstrap and manage production-rea
 
 ## 📦 Installation
 
+> **Requires Python 3.10+** (uses PEP 604 `X | Y` union type syntax in generated modules; CI tests on Python 3.11 and 3.12).
+
 ```bash
 pip install hatchback
+```
+
+If you plan to use `hbk inspect` against a PostgreSQL database, install the optional sync driver extra:
+
+```bash
+pip install "hatchback[inspect]"
+# or install psycopg / psycopg2-binary directly (SQLite works out of the box)
 ```
 
 > **Tip:** Use `hbk` as a shortcut for `hatchback` — all commands work with either.
@@ -127,6 +136,8 @@ Populate your database with initial data (default tenant and admin user).
 hbk seed
 ```
 
+Pass `--password <secret>` or set `ADMIN_PASSWORD` in your environment to override the default admin password from `seeds.json` without modifying `seeds.json`.
+
 ### 7. Import Existing Database
 
 Have an existing database? Hatchback can inspect it and generate your entire project architecture automatically.
@@ -139,6 +150,8 @@ hbk inspect --url postgresql://user:pass@localhost:5432/mydb --output app/models
 # Generates Models, Services, Repositories, Schemas, and Routes for every table
 hbk inspect --scaffold --url postgresql://user:pass@localhost:5432/mydb
 ```
+
+`hbk inspect` accepts `postgres://`, `postgresql://`, `sqlite://`, and async URLs (`postgresql+asyncpg://`, `sqlite+aiosqlite://`) by converting them to a sync driver URL for `sqlacodegen`. SQLite works out of the box; PostgreSQL requires an installed sync driver (`psycopg`, `psycopg2`, or `pip install "hatchback[inspect]"`).
 
 ### 8. Upgrade Existing Projects
 
@@ -259,12 +272,12 @@ my_project/
 
 - **Post-Quantum Hybrid Auth (Default)**: Access and password-reset tokens are signed with composite **Ed25519 + NIST FIPS 204 ML-DSA-65** (`EdDSA+ML-DSA-65`) via PyCA `cryptography>=48.0.0`. Both classical and post-quantum signatures must verify, with strict algorithm pinning (no `alg: "none"` or downgrade/confusion), strict JSON parsing (no duplicate keys or `NaN`/`Infinity`), UTC `iat`/`nbf`/`exp` with configurable `AUTH_TOKEN_LEEWAY_SECONDS` (default `30`), `iss`/`aud`, `kid`, and `access` vs `reset_password` token-type isolation.
   - Generate persistent keys inside a generated project with `venv/bin/python -m app.security.keys generate --out-dir keys` (or `--format env`).
-  - **Fail-closed startup**: `lifespan` validates token configuration at boot. Ephemeral keys are only generated when `APP_ENV` (or `ENVIRONMENT` / `FASTAPI_ENV`) is explicitly `development`, `dev`, `local`, `test`, or `testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`). Unset, `staging`, and `production` fail fast if signing/verification keys are missing.
+  - **Fail-closed startup**: `lifespan` validates token configuration (`get_token_manager()`) and verifies database connectivity (`check_database_connection()` via `SELECT 1`, skipped when `APP_ENV=test`/`testing` or `SKIP_DB_STARTUP_CHECK=1`) at boot. Ephemeral keys are only generated when `APP_ENV` (or `ENVIRONMENT` / `FASTAPI_ENV`) is explicitly `development`, `dev`, `local`, `test`, or `testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`). Unset, `staging`, and `production` fail fast if signing/verification keys are missing.
   - **Zero-downtime key rotation**: Configure `PQ_VERIFY_KEYS_PATH` or `PQ_VERIFY_KEYS_B64` (JSON array of public key bundles) alongside your active signing key; tokens are dispatched strictly by header `kid` and `*_PATH` key files reload automatically when updated on disk.
   - **Token size & HTTP headers**: `EdDSA+ML-DSA-65` tokens are **~5.0 KB** (~4,991 chars; `ML-DSA-65` ~4,903 chars; `HS256` ~480 chars). Because PQ tokens **exceed the 4,096-byte RFC 6265 browser cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always send them in the `Authorization: Bearer <token>` header—never in cookies—and ensure reverse proxies allow >= 8 KB request headers.
-  - **Breaking HS256 migration**: Pre-PR #3 `HS256` tokens contained only user claims and `exp` (no `iat`/`iss`/`aud`/`type`), and upgrading without `.env` changes defaults to `EdDSA+ML-DSA-65`. Existing `HS256` deployments can migrate by setting `AUTH_TOKEN_ALGORITHM=HS256`, a strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; disable once pre-upgrade tokens expire).
+  - **Breaking HS256 migration**: Pre-PR #3 `HS256` tokens contained only user claims and `exp` (no `iat`/`iss`/`aud`/`type`), and upgrading without `.env` changes defaults to `EdDSA+ML-DSA-65`. Existing `HS256` deployments can migrate by setting `AUTH_TOKEN_ALGORITHM=HS256`, a strong `SECRET_KEY` (>= 32 chars and non-placeholder, enforced in **all** environments), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (enabled by default in `HS256` mode; disable once pre-upgrade tokens expire).
   - **Threat model**: Digital signatures are not subject to harvest-now-decrypt-later; PQ signing provides forward-safety of token authenticity against future cryptographically relevant quantum computers (CRQCs) and crypto-agility today. Pair with TLS 1.3 (and PQ key exchange at your proxy/CDN) for transport confidentiality.
-- **Password Hashing**: Uses **bcrypt** (symmetric/hash-based Eksblowfish, not threatened by Shor's algorithm) with constant-cost dummy-hash timing mitigation.
+- **Password Hashing**: Uses **bcrypt** (symmetric/hash-based Eksblowfish, not threatened by Shor's algorithm) with constant-cost dummy-hash timing mitigation, offloaded off the event loop via `asyncio.to_thread`.
 - **Rate Limiting**: Built-in protection against brute-force attacks.
 - **Docker Security**: Runs as a non-root user to prevent container breakout.
 

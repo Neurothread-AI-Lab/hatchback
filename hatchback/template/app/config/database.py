@@ -1,7 +1,7 @@
 import logging
 import os
 from collections.abc import AsyncGenerator
-from typing import Optional
+from typing import Mapping, Optional
 
 from dotenv import load_dotenv
 from sqlalchemy import text
@@ -56,6 +56,46 @@ AsyncSessionLocal = async_sessionmaker(
 
 class Base(DeclarativeBase):
     pass
+
+
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+_TEST_ENV_VALUES = frozenset({"test", "testing"})
+
+
+def should_skip_db_startup_check(
+    environ: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Return True when startup DB connectivity checks should be skipped."""
+    env = os.environ if environ is None else environ
+    override = (env.get("SKIP_DB_STARTUP_CHECK") or "").strip().lower()
+    if override in _TRUTHY_ENV_VALUES:
+        return True
+    if override in _FALSY_ENV_VALUES:
+        return False
+
+    app_env = (
+        env.get("APP_ENV")
+        or env.get("ENVIRONMENT")
+        or env.get("FASTAPI_ENV")
+        or ""
+    ).strip().lower()
+    return app_env in _TEST_ENV_VALUES
+
+
+async def check_database_connection(target_engine=None) -> None:
+    """Verify database connectivity at startup without mutating/creating databases."""
+    eng = target_engine or engine
+    safe_url = eng.url.render_as_string(hide_password=True)
+    try:
+        async with eng.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise RuntimeError(
+            f"Database connectivity check failed ({safe_url}): {exc}. "
+            "Verify DATABASE_URL / DATABASE_* settings and ensure the database is running and reachable."
+        ) from exc
+    logger.info("Database connectivity check succeeded (%s)", safe_url)
 
 
 async def validate_database(database_url: Optional[str] = None) -> None:
