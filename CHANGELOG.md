@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-15
+
 ### Fixed
 
 - Pinned `sqlalchemy>=2.0,<2.1` in `hatchback/template/requirements.txt`, `hatchback/template/pyproject.toml`, and `setup.py` (`install_requires`, used by `hbk inspect` alongside `sqlacodegen` and `psycopg2-binary`) so fresh installs stay on SQLAlchemy 2.0.x instead of resolving SQLAlchemy 2.1.x (where plain `postgresql://` URLs default to `psycopg` v3 and fail with `ModuleNotFoundError: No module named 'psycopg'` when only `psycopg2-binary` is installed).
@@ -118,7 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 For earlier releases (v0.1.x), see [GitHub Releases](https://github.com/Neurothread-AI-Lab/hatchback/releases).
 
-[Unreleased]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Neurothread-AI-Lab/hatchback/compare/v0.2.0...v0.3.0
