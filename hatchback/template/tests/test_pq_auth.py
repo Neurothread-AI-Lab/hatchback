@@ -665,6 +665,14 @@ def test_e2e_password_reset_with_pq_reset_token_and_type_isolation(
     client, db_session, monkeypatch
 ):
     kp = generate_keypair(alg=ALG_HYBRID_ED25519_MLDSA65)
+    for var in (
+        "PQ_PUBLIC_KEY_PATH",
+        "PQ_PUBLIC_KEY_B64",
+        "PQ_KEY_ID",
+        "PQ_VERIFY_KEYS_PATH",
+        "PQ_VERIFY_KEYS_B64",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", ALG_HYBRID_ED25519_MLDSA65)
     monkeypatch.setenv("PQ_SIGNING_KEY_B64", kp.to_private_b64())
 
@@ -803,6 +811,14 @@ def test_non_ascii_kid_and_type_rejected_as_token_invalid_and_http_401(
     client, db_session, monkeypatch
 ):
     kp = generate_keypair(alg=ALG_HYBRID_ED25519_MLDSA65)
+    for var in (
+        "PQ_PUBLIC_KEY_PATH",
+        "PQ_PUBLIC_KEY_B64",
+        "PQ_KEY_ID",
+        "PQ_VERIFY_KEYS_PATH",
+        "PQ_VERIFY_KEYS_B64",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("AUTH_TOKEN_ALGORITHM", ALG_HYBRID_ED25519_MLDSA65)
     monkeypatch.setenv("PQ_SIGNING_KEY_B64", kp.to_private_b64())
 

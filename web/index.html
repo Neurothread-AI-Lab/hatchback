@@ -12,7 +12,7 @@
   <meta name="author" content="Ignacio Bares">
   <link rel="icon"
     href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏎️</text></svg>">
-  <link rel="stylesheet" href="style.css?v=2">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 
 <body>
@@ -33,6 +33,7 @@
       <li><a href="#features">Features</a></li>
       <li><a href="#quickstart">Quick Start</a></li>
       <li><a href="#cli">CLI</a></li>
+      <li><a href="#pq-migrate">PQ Auth</a></li>
       <li><a href="#architecture">Architecture</a></li>
       <li><a href="#stripe">Stripe</a></li>
       <li><a href="#links">Docs & Links</a></li>
@@ -56,11 +57,12 @@
       <img src="https://github.com/user-attachments/assets/2a0bb698-bec4-4501-899e-fd4ab842d132" alt="Hatchback Logo"
         class="hero-logo">
 
-      <span class="hero-badge">
+      <a href="#pq-migrate" class="hero-badge hero-badge-link">
         <span class="badge-dot"></span>
-        v0.4.0 &mdash; New: <code
-          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">EdDSA+ML-DSA-65</code> &mdash; post-quantum hybrid auth (NIST FIPS 204) by default
-      </span>
+        v0.4.1 &mdash; New: automated <code
+          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">hbk migrate-post-quantum</code> for <code
+          style="color: var(--neon-cyan); background: rgba(0,255,255,0.08); padding: 2px 6px; border-radius: 3px; font-size: 0.75rem;">EdDSA+ML-DSA-65</code> post-quantum auth (v0.4.0)
+      </a>
 
       <h1 class="hero-title">
         <span class="title-line">The <span class="gradient-text">All-in-One</span></span>
@@ -130,7 +132,7 @@
         <div class="feature-card reveal">
           <span class="feature-icon">🛡️</span>
           <h3>Secure by Default</h3>
-          <p>Rate limiting, JWT auth, secure secret generation, and non-root Docker containers.</p>
+          <p>Post-quantum hybrid (<code>EdDSA+ML-DSA-65</code>) auth, fail-fast key validation, rate limiting, and non-root Docker containers.</p>
         </div>
         <div class="feature-card reveal">
           <span class="feature-icon">⚡</span>
@@ -322,11 +324,66 @@
               <td>Sync latest agent skills and infra files</td>
             </tr>
             <tr>
+              <td><code>hbk migrate-post-quantum</code></td>
+              <td>Migrate a pre-0.4.0 project to post-quantum hybrid auth &amp; PR #4 fixes (<code>--dry-run</code>, <code>--phase a|b</code>)</td>
+            </tr>
+            <tr>
               <td><code>hbk test</code></td>
               <td>Run the test suite</td>
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+  </section>
+
+  <hr class="section-divider">
+
+  <!-- ============================================
+       POST-QUANTUM MIGRATION SECTION
+       ============================================ -->
+  <section class="quickstart" id="pq-migrate">
+    <div class="section-container">
+      <div class="section-header reveal">
+        <span class="section-tag">// v0.4.1 release</span>
+        <h2 class="section-title">Post-Quantum <span class="gradient-text">Migration</span></h2>
+        <p class="section-subtitle">
+          Post-quantum hybrid (<code>EdDSA+ML-DSA-65</code>) auth shipped in <strong>v0.4.0</strong>.
+          In <strong>v0.4.1</strong>, <code>hbk migrate-post-quantum</code> automates upgrading existing pre-0.4.0 projects safely.
+        </p>
+      </div>
+
+      <div class="pq-migrate-card reveal">
+        <div class="pq-migrate-meta">
+          <span class="pq-pill">Dry-run preview</span>
+          <span class="pq-pill">Auto-backups (.hatchback-backup/)</span>
+          <span class="pq-pill">Safe *.hatchback-new conflicts</span>
+          <span class="pq-pill">Phase A (HS256) &rarr; Phase B (PQ)</span>
+        </div>
+
+        <div class="code-block">
+          <span class="line"><span class="prompt-char">$</span> pip install --upgrade hatchback</span>
+          <span class="line"><span class="prompt-char">$</span> hbk migrate-post-quantum <span class="flag">--dry-run</span></span>
+          <span class="line"><span class="prompt-char">$</span> hbk migrate-post-quantum <span class="flag">--phase b --key-format files</span></span>
+          <span class="line"><span class="comment"># ✓ Replaces unmodified template files, updates deps/.gitignore/.env,</span></span>
+          <span class="line"><span class="comment">#   writes *.hatchback-new + diff -u for customized files,</span></span>
+          <span class="line"><span class="comment">#   generates keys, runs pytest, and checks production fail-fast</span></span>
+        </div>
+
+        <div class="pq-actions">
+          <a href="https://github.com/Neurothread-AI-Lab/hatchback/blob/main/docs/upgrading/post-quantum-auth.md"
+            target="_blank" rel="noopener" class="btn-primary">
+            Read Upgrade Guide &rarr;
+          </a>
+          <a href="https://github.com/Neurothread-AI-Lab/hatchback/blob/main/CHANGELOG.md"
+            target="_blank" rel="noopener" class="btn-secondary">
+            View Changelog (v0.4.1)
+          </a>
+          <a href="https://github.com/Neurothread-AI-Lab/hatchback"
+            target="_blank" rel="noopener" class="btn-secondary">
+            GitHub Repo
+          </a>
+        </div>
       </div>
     </div>
   </section>
@@ -380,6 +437,7 @@
         │ ├── <span class="dir">config/</span> <span class="comment"># Database, Security, Limiter</span>
         │ ├── <span class="dir">models/</span> <span class="comment"># SQLAlchemy Database Models</span>
         │ ├── <span class="dir">schemas/</span> <span class="comment"># Pydantic Data Schemas</span>
+        │ ├── <span class="dir">security/</span> <span class="comment"># Post-Quantum Keys &amp; Tokens (EdDSA+ML-DSA-65)</span>
         │ ├── <span class="dir">repositories/</span> <span class="comment"># Data Access Layer (CRUD)</span>
         │ ├── <span class="dir">services/</span> <span class="comment"># Business Logic</span>
         │ ├── <span class="dir">routes/</span> <span class="comment"># API Endpoints</span>
@@ -509,6 +567,20 @@
           <span class="doc-icon">📖</span>
           <h3>Documentation</h3>
           <p>Full README with guides and examples</p>
+          <span class="doc-arrow">→</span>
+        </a>
+
+        <a href="https://github.com/Neurothread-AI-Lab/hatchback/blob/main/docs/upgrading/post-quantum-auth.md" target="_blank" rel="noopener" class="doc-card reveal">
+          <span class="doc-icon">🛡️</span>
+          <h3>PQ Upgrade Guide</h3>
+          <p>Migrate existing apps to post-quantum auth</p>
+          <span class="doc-arrow">→</span>
+        </a>
+
+        <a href="https://github.com/Neurothread-AI-Lab/hatchback/blob/main/CHANGELOG.md" target="_blank" rel="noopener" class="doc-card reveal">
+          <span class="doc-icon">📋</span>
+          <h3>Changelog</h3>
+          <p>v0.4.1 release notes and version history</p>
           <span class="doc-arrow">→</span>
         </a>
 

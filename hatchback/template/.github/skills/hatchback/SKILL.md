@@ -64,6 +64,7 @@ Run these from the **project root** (where `requirements.txt` lives).
 | `hatchback test` | Run pytest test suite |
 | `hatchback inspect --url <db_url>` | Reflect an existing DB and generate SQLAlchemy models |
 | `hatchback upgrade` | Sync latest skills and infrastructure files into an existing project |
+| `hatchback migrate-post-quantum` | Migrate a pre-0.4.0 project to post-quantum hybrid auth and PR #4 security fixes |
 
 ### Scaffolding a new resource
 
@@ -146,7 +147,7 @@ hatchback migrate apply
 - Fail-closed startup (`app/main.py:lifespan` calls `get_token_manager()`): ephemeral keys are ONLY generated when `APP_ENV` is `development`/`dev`/`local`/`test`/`testing` (or `ALLOW_EPHEMERAL_PQ_KEYS=1`); unset, `staging`, and `production` fail fast if keys are missing
 - Key generation & rotation: `python -m app.security.keys generate --out-dir keys` (or `--format env`); `PQ_VERIFY_KEYS_PATH` / `PQ_VERIFY_KEYS_B64` (JSON array) supports zero-downtime key rotation dispatched strictly by header `kid`, and `*_PATH` files reload automatically on disk change
 - Token size & transport: `EdDSA+ML-DSA-65` tokens are **~4,991 chars (~5.0 KB)** (`ML-DSA-65` **~4,903 chars**, `HS256` **~480 chars**). Because PQ tokens **exceed RFC 6265's 4,096-byte cookie limit** (and HTTP/2's 4,096-byte default HPACK table), always send them via `Authorization: Bearer <token>` headers—never cookies—and ensure reverse proxies allow >= 8 KB headers
-- Breaking HS256 migration: pre-PR #3 `HS256` tokens lacked `iat`/`iss`/`aud`/`type`; set `AUTH_TOKEN_ALGORITHM=HS256`, strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (default in `HS256` mode) during transition
+- Breaking HS256 migration: pre-PR #3 `HS256` tokens lacked `iat`/`iss`/`aud`/`type`; set `AUTH_TOKEN_ALGORITHM=HS256`, strong `SECRET_KEY` (>= 32 chars in non-dev/test), and `AUTH_ACCEPT_LEGACY_HS256_TOKENS=true` (default in `HS256` mode) during transition (or run `hbk migrate-post-quantum --phase a` / `--phase b`)
 - Password hashing via `bcrypt` (symmetric/hash-based, not threatened by Shor's algorithm) with valid cost-12 dummy-hash timing mitigation
 - Multi-tenant: every user belongs to a `Tenant`; tokens include `tenant_id`
 - Auth dependencies in `app/dependencies.py`:

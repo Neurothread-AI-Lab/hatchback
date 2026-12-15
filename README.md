@@ -1,6 +1,6 @@
 ![Animated_Logo_GIF_Creation-ezgif com-video-to-gif-converter](https://github.com/user-attachments/assets/2a0bb698-bec4-4501-899e-fd4ab842d132)
 
-**The high-performance, drift-ready boilerplate for FastAPI.**
+**The high-performance, drift-ready boilerplate for FastAPI.** &middot; 🌐 [hatchback.dev](https://hatchback.dev)
 
 Hatchback is a powerful CLI tool designed to bootstrap and manage production-ready FastAPI applications. It comes pre-loaded with best practices, security hardening, and a modular architecture that scales.
 
@@ -142,7 +142,7 @@ hbk inspect --scaffold --url postgresql://user:pass@localhost:5432/mydb
 
 ### 8. Upgrade Existing Projects
 
-After upgrading Hatchback, sync the latest agent skills and infrastructure files into your project.
+After upgrading Hatchback, sync the latest agent skills and infrastructure files into your project:
 
 ```bash
 pip install --upgrade hatchback
@@ -151,7 +151,14 @@ hbk upgrade
 
 This syncs new files (like agent skills) without touching your Docker config, user code, or environment files.
 
-> **Upgrading from a pre-PR #3 / PR #4 project?** `hbk upgrade` does not overwrite application code, dependencies, or `.env` files. Follow the [Post-Quantum Auth & Security Audit Upgrade Guide](./docs/upgrading/post-quantum-auth.md) to migrate existing projects step by step.
+> **Upgrading from a pre-0.4.0 (pre-PR #3 / PR #4) project?** Run the automated post-quantum migrator inside your project root (always preview with `--dry-run` first):
+>
+> ```bash
+> hbk migrate-post-quantum --dry-run
+> hbk migrate-post-quantum --phase b --key-format files
+> ```
+>
+> It backs up files before modifying them, upgrades unmodified template files automatically, writes `*.hatchback-new` alongside any customized files for safe manual merging, updates `.gitignore`/`.env`/dependencies, generates PQ keys, runs tests, and verifies production fail-fast startup. See the [Post-Quantum Auth & Security Audit Upgrade Guide](./docs/upgrading/post-quantum-auth.md) for all flags and the full manual fallback steps.
 
 ### 9. Run Tests
 
@@ -286,6 +293,7 @@ my_project/
 | `hbk seed`                     | Seed database with initial data                                                  |
 | `hbk inspect --url <db_url>`   | Inspect existing DB and generate models                                          |
 | `hbk upgrade`                  | Sync latest skills and infra files                                               |
+| `hbk migrate-post-quantum`     | Migrate a pre-0.4.0 project to post-quantum hybrid auth & PR #4 fixes            |
 | `hbk test`                     | Run the test suite                                                               |
 
 ## 📋 Changelog
